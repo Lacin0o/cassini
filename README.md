@@ -35,7 +35,7 @@ builds on them.
   </tr>
   <tr>
     <td valign="top">Chromium's engine through CEF. The default for new
-    profiles, with the widest site compatibility.</td>
+    profiles, with the widest site compatibility. 0 telemetry. </td>
     <td valign="top">Apple's engine, built for Windows. Plays YouTube and other
     streaming video in HD through Windows Media Foundation, and runs a first
     set of web extensions.</td>

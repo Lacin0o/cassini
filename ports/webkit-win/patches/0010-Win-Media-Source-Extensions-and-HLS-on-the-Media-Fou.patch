@@ -1,0 +1,2532 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Orion patches <orion@localhost>
+Date: Sat, 5 Dec 2026 21:30:00 +0100
+Subject: [PATCH] [Win] Media Source Extensions and HLS on the Media Foundation
+ Media Engine
+
+MediaPlayerPrivateMediaEngine plays HLS and DASH URLs through the Windows
+Media Foundation Media Engine (IMFMediaEngine, the engine of the EdgeHTML
+<video> element) in frame-server mode, copying each new frame from a
+Direct3D 11 texture into a NativeImage. MediaPlayerPrivateMediaFoundation,
+built on the source resolver, cannot open these formats.
+
+It also plays Media Source Extensions on Media Foundation's own MSE
+implementation (IMFMediaSourceExtension, which EdgeHTML used for YouTube):
+MediaSourcePrivateMediaEngine and SourceBufferPrivateMediaEngine hand the
+appended media to it as is, and report its buffered ranges back. For that,
+SourceBufferPrivate lets a platform provide the buffered ranges and the
+removal of coded frames (trackBuffersRanges() and removeCodedFrames() are
+virtual, updateBuffered() is protected), and MediaPlatformType gains
+MediaFoundation.
+
+Media Capabilities get a Windows factory that answers from the players.
+
+Two fixes let ENABLE_MEDIA_SOURCE build on Windows: MediaSource.cpp used the
+POSIX ssize_t, and MediaSourcePrivate exported a member of an exported
+class (an error with dllexport).
+
+The engine logs what it decided about each source to orion-media.log next
+to the web process executable.
+---
+diff --git a/Source/WebCore/Modules/mediasource/MediaSource.cpp b/Source/WebCore/Modules/mediasource/MediaSource.cpp
+index 4965dc2e..26ef6135 100644
+--- a/Source/WebCore/Modules/mediasource/MediaSource.cpp
++++ b/Source/WebCore/Modules/mediasource/MediaSource.cpp
+@@ -803,7 +803,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+             bool removedEnabledAudioTrack = false;
+ 
+             // 5.3 For each AudioTrack object in the SourceBuffer audioTracks list, run the following steps:
+-            for (ssize_t index = audioTracks->length() - 1; index >= 0; index--) {
++            for (int64_t index = static_cast<int64_t>(audioTracks->length()) - 1; index >= 0; index--) {
+                 Ref track = audioTracks->item(index);
+ 
+                 if (withDestruction) {
+@@ -858,7 +858,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+             bool removedSelectedVideoTrack = false;
+ 
+             // 7.3 For each VideoTrack object in the SourceBuffer videoTracks list, run the following steps:
+-            for (ssize_t index = videoTracks->length() - 1; index >= 0; index--) {
++            for (int64_t index = static_cast<int64_t>(videoTracks->length()) - 1; index >= 0; index--) {
+                 Ref track = videoTracks->item(index);
+ 
+                 if (withDestruction) {
+@@ -913,7 +913,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+             bool removedEnabledTextTrack = false;
+ 
+             // 9.3 For each TextTrack object in the SourceBuffer textTracks list, run the following steps:
+-            for (ssize_t index = textTracks->length() - 1; index >= 0; index--) {
++            for (int64_t index = static_cast<int64_t>(textTracks->length()) - 1; index >= 0; index--) {
+                 Ref track = *textTracks->item(index);
+ 
+                 if (withDestruction) {
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index 3207b155..c6329a85 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -81,9 +81,12 @@ list(APPEND WebCore_SOURCES
+     platform/graphics/win/IntPointWin.cpp
+     platform/graphics/win/IntRectWin.cpp
+     platform/graphics/win/IntSizeWin.cpp
++    platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp
+     platform/graphics/win/MediaPlayerPrivateMediaFoundation.cpp
++    platform/graphics/win/MediaSourcePrivateMediaEngine.cpp
+     platform/graphics/win/NativeImageWin.cpp
+     platform/graphics/win/PlatformDisplayWin.cpp
++    platform/graphics/win/SourceBufferPrivateMediaEngine.cpp
+     platform/graphics/win/SystemFontDatabaseWin.cpp
+     platform/graphics/win/TransformationMatrixWin.cpp
+ 
+@@ -188,6 +191,7 @@ if (ENABLE_VIDEO AND USE_MEDIA_FOUNDATION)
+     add_library(MediaFoundation INTERFACE)
+     target_link_libraries(MediaFoundation INTERFACE
+         d3d9
++        d3d11
+         delayimp
+         dwrite
+         dxva2
+@@ -199,6 +203,7 @@ if (ENABLE_VIDEO AND USE_MEDIA_FOUNDATION)
+     )
+     target_link_options(MediaFoundation INTERFACE
+         /DELAYLOAD:d3d9.dll
++        /DELAYLOAD:d3d11.dll
+         /DELAYLOAD:dxva2.dll
+         /DELAYLOAD:evr.dll
+         /DELAYLOAD:mf.dll
+diff --git a/Source/WebCore/platform/graphics/MediaPlayer.cpp b/Source/WebCore/platform/graphics/MediaPlayer.cpp
+index fee563c2..4aa2af94 100644
+--- a/Source/WebCore/platform/graphics/MediaPlayer.cpp
++++ b/Source/WebCore/platform/graphics/MediaPlayer.cpp
+@@ -84,6 +84,7 @@
+ #endif // USE(GSTREAMER)
+ 
+ #if USE(MEDIA_FOUNDATION)
++#include "MediaPlayerPrivateMediaEngine.h"
+ #include "MediaPlayerPrivateMediaFoundation.h"
+ #endif
+ 
+@@ -353,6 +354,11 @@ static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
+ 
+ #if USE(MEDIA_FOUNDATION)
+     MediaPlayerPrivateMediaFoundation::registerMediaEngine(addMediaEngine);
++#if USE(SKIA)
++    // After the Media Foundation player: it keeps the files it can open, and
++    // this one takes HLS and DASH, by type or when that player gives up.
++    MediaPlayerPrivateMediaEngine::registerMediaEngine(addMediaEngine);
++#endif
+ #endif
+ 
+ #if USE(EXTERNAL_HOLEPUNCH)
+diff --git a/Source/WebCore/platform/graphics/MediaPlayerEnums.h b/Source/WebCore/platform/graphics/MediaPlayerEnums.h
+index cb94b1e0..48258a68 100644
+--- a/Source/WebCore/platform/graphics/MediaPlayerEnums.h
++++ b/Source/WebCore/platform/graphics/MediaPlayerEnums.h
+@@ -192,7 +192,8 @@ enum class MediaPlatformType {
+     Mock,
+     AVFObjC,
+     GStreamer,
+-    Remote
++    Remote,
++    MediaFoundation
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/graphics/MediaSourcePrivate.h b/Source/WebCore/platform/graphics/MediaSourcePrivate.h
+index 5cf0c345..a1532835 100644
+--- a/Source/WebCore/platform/graphics/MediaSourcePrivate.h
++++ b/Source/WebCore/platform/graphics/MediaSourcePrivate.h
+@@ -108,7 +108,7 @@ public:
+     // MediaSource readyState is "ended". Used by both MediaSource (main) on
+     // readyState/dirty triggers and MediaSourcePrivate (dispatcher) when track
+     // ranges change so a single algorithm produces the value.
+-    WEBCORE_EXPORT static PlatformTimeRanges computeBufferedRanges(const Vector<PlatformTimeRanges>& activeRanges, bool ended);
++    static PlatformTimeRanges computeBufferedRanges(const Vector<PlatformTimeRanges>& activeRanges, bool ended);
+ 
+     NODELETE MediaPlayer::ReadyState mediaPlayerReadyState() const;
+     void setMediaPlayerReadyState(MediaPlayer::ReadyState);
+diff --git a/Source/WebCore/platform/graphics/SourceBufferPrivate.h b/Source/WebCore/platform/graphics/SourceBufferPrivate.h
+index 5c63d813..614449ac 100644
+--- a/Source/WebCore/platform/graphics/SourceBufferPrivate.h
++++ b/Source/WebCore/platform/graphics/SourceBufferPrivate.h
+@@ -107,7 +107,8 @@ public:
+     void setGroupStartTimestamp(const MediaTime&);
+     void setGroupStartTimestampToEndTimestamp();
+     void setShouldGenerateTimestamps(bool);
+-    Ref<MediaPromise> removeCodedFrames(const MediaTime& start, const MediaTime& end, const MediaTime& currentMediaTime);
++    // Virtual for platforms whose source buffers hold the media themselves.
++    virtual Ref<MediaPromise> removeCodedFrames(const MediaTime& start, const MediaTime& end, const MediaTime& currentMediaTime);
+     bool evictCodedFrames(uint64_t newDataSize, const MediaTime& currentTime);
+     void asyncEvictCodedFrames(uint64_t newDataSize, const MediaTime& currentTime);
+     WEBCORE_EXPORT virtual size_t platformEvictionThreshold() const;
+@@ -131,7 +132,7 @@ public:
+     NODELETE WEBCORE_EXPORT bool isBufferFullFor(uint64_t requiredSize) const;
+     NODELETE WEBCORE_EXPORT bool canAppend(uint64_t requiredSize) const;
+     NODELETE WEBCORE_EXPORT SourceBufferEvictionData evictionData() const;
+-    WEBCORE_EXPORT Vector<PlatformTimeRanges> trackBuffersRanges() const;
++    WEBCORE_EXPORT virtual Vector<PlatformTimeRanges> trackBuffersRanges() const;
+ 
+     // Implements the SourceBuffer.buffered getter algorithm:
+     // https://w3c.github.io/media-source/#dom-sourcebuffer-buffered
+@@ -238,10 +239,12 @@ protected:
+     bool isOnCreationThread() const;
+ #endif
+ 
++    // Reports the buffered ranges (trackBuffersRanges()) to the client.
++    Ref<MediaPromise> updateBuffered();
++
+ private:
+     MediaTime minimumBufferedTime() const;
+     MediaTime maximumBufferedTime() const;
+-    Ref<MediaPromise> updateBuffered();
+     void updateHighestPresentationTimestamp();
+     void updateMinimumUpcomingPresentationTime(TrackBuffer&, TrackID);
+     void reenqueueMediaForTime(TrackBuffer&, TrackID, const MediaTime&, NeedsFlush = NeedsFlush::Yes);
+diff --git a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp
+new file mode 100644
+index 00000000..f12b5547
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp
+@@ -0,0 +1,1197 @@
++/*
++ * Copyright (C) 2026 Orion for Windows contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "MediaPlayerPrivateMediaEngine.h"
++
++#if ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++
++#include "GraphicsContext.h"
++#include "MediaPlayer.h"
++#include "NativeImage.h"
++#include "PlatformMediaCapabilitiesDecodingInfo.h"
++#include "PlatformMediaDecodingConfiguration.h"
++#include "PlatformMediaEngineConfigurationFactoryMediaEngine.h"
++#if ENABLE(MEDIA_SOURCE)
++#include "MediaSourcePrivateMediaEngine.h"
++#endif
++#include <cmath>
++#include <cstdarg>
++#include <cstdio>
++#include <d3d11_4.h>
++#include <mferror.h>
++#include <share.h>
++#include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/Lock.h>
++#include <wtf/TZoneMallocInlines.h>
++#include <wtf/text/StringBuilder.h>
++
++#include <skia/core/SkData.h>
++#include <skia/core/SkImage.h>
++
++// winbase.h maps GetCurrentTime() to GetTickCount(); the engine has a
++// method of that name.
++#ifdef GetCurrentTime
++#undef GetCurrentTime
++#endif
++
++namespace WebCore {
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(MediaPlayerPrivateMediaEngine);
++
++// A short event log next to the web process executable (orion-media.log).
++// It records what the engine decided about each source, which is the only
++// way to see why a stream fell back or failed on a user's machine.
++void mediaEngineLog(const char* format, ...)
++{
++    static FILE* file = [] () -> FILE* {
++        wchar_t path[MAX_PATH];
++        DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
++        if (!length || length >= MAX_PATH)
++            return nullptr;
++        wchar_t* slash = wcsrchr(path, L'\\');
++        if (!slash || (slash - path) + 18 >= MAX_PATH)
++            return nullptr;
++        wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"orion-media.log");
++        // Start over once the log grows past 1 MB.
++        WIN32_FILE_ATTRIBUTE_DATA info;
++        bool tooBig = GetFileAttributesExW(path, GetFileExInfoStandard, &info) && (info.nFileSizeHigh || info.nFileSizeLow > 1024 * 1024);
++        return _wfsopen(path, tooBig ? L"w" : L"a", _SH_DENYNO);
++    }();
++    if (!file)
++        return;
++
++    SYSTEMTIME now;
++    GetLocalTime(&now);
++    fprintf(file, "%02u:%02u:%02u.%03u [%lu] ", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentProcessId());
++    va_list arguments;
++    va_start(arguments, format);
++    vfprintf(file, format, arguments);
++    va_end(arguments);
++    fputc('\n', file);
++    fflush(file);
++}
++
++// Receives the engine's notifications on its worker threads and forwards
++// them to the player on the main thread. The player detaches itself before
++// it goes away, so late notifications are dropped.
++class MediaPlayerPrivateMediaEngine::Notify final : public IMFMediaEngineNotify {
++public:
++    explicit Notify(MediaPlayerPrivateMediaEngine& owner)
++        : m_owner(owner)
++    {
++    }
++
++    // Main thread only, like every other use of m_owner.
++    void detach() { m_owner = nullptr; }
++
++    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) final
++    {
++        if (!object)
++            return E_POINTER;
++        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFMediaEngineNotify)) {
++            *object = static_cast<IMFMediaEngineNotify*>(this);
++            AddRef();
++            return S_OK;
++        }
++        *object = nullptr;
++        return E_NOINTERFACE;
++    }
++
++    ULONG STDMETHODCALLTYPE AddRef() final { return InterlockedIncrement(&m_refCount); }
++
++    ULONG STDMETHODCALLTYPE Release() final
++    {
++        ULONG refCount = InterlockedDecrement(&m_refCount);
++        if (!refCount)
++            delete this;
++        return refCount;
++    }
++
++    HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR param1, DWORD param2) final
++    {
++        // The engine waits on this event handle, so it must be signalled here.
++        if (event == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE) {
++            SetEvent(reinterpret_cast<HANDLE>(param1));
++            return S_OK;
++        }
++        callOnMainThread([protectedThis = COMPtr<Notify>(this), event, param1, param2] {
++            if (RefPtr owner = protectedThis->m_owner.get())
++                owner->engineEvent(event, param1, param2);
++        });
++        return S_OK;
++    }
++
++private:
++    ULONG m_refCount { 1 };
++    WeakPtr<MediaPlayerPrivateMediaEngine> m_owner;
++};
++
++// Hands the Media Engine the MSE object when it opens the source URL set
++// for a MediaSource: the engine asks for a byte stream first (declined) and
++// then for a media source, and recognizes the MSE object it made itself.
++class MediaPlayerPrivateMediaEngine::EngineExtension final : public IMFMediaEngineExtension {
++public:
++    void setMediaSource(IUnknown* source) { m_source = source; }
++
++    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) final
++    {
++        if (!object)
++            return E_POINTER;
++        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFMediaEngineExtension)) {
++            *object = static_cast<IMFMediaEngineExtension*>(this);
++            AddRef();
++            return S_OK;
++        }
++        *object = nullptr;
++        return E_NOINTERFACE;
++    }
++
++    ULONG STDMETHODCALLTYPE AddRef() final { return InterlockedIncrement(&m_refCount); }
++
++    ULONG STDMETHODCALLTYPE Release() final
++    {
++        ULONG refCount = InterlockedDecrement(&m_refCount);
++        if (!refCount)
++            delete this;
++        return refCount;
++    }
++
++    HRESULT STDMETHODCALLTYPE CanPlayType(BOOL, BSTR, MF_MEDIA_ENGINE_CANPLAY* answer) final
++    {
++        if (!answer)
++            return E_POINTER;
++        *answer = MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED;
++        return S_OK;
++    }
++
++    HRESULT STDMETHODCALLTYPE BeginCreateObject(BSTR, IMFByteStream*, MF_OBJECT_TYPE type, IUnknown** cancelCookie, IMFAsyncCallback* callback, IUnknown* state) final
++    {
++        if (cancelCookie)
++            *cancelCookie = nullptr;
++        if (type != MF_OBJECT_MEDIASOURCE || !m_source)
++            return MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
++        COMPtr<IMFAsyncResult> result;
++        HRESULT hr = MFCreateAsyncResult(m_source.get(), callback, state, &result);
++        if (FAILED(hr))
++            return hr;
++        result->SetStatus(S_OK);
++        return MFInvokeCallback(result.get());
++    }
++
++    HRESULT STDMETHODCALLTYPE CancelObjectCreation(IUnknown*) final { return E_NOTIMPL; }
++
++    HRESULT STDMETHODCALLTYPE EndCreateObject(IMFAsyncResult* result, IUnknown** object) final
++    {
++        if (!object)
++            return E_POINTER;
++        *object = nullptr;
++        HRESULT hr = result->GetStatus();
++        if (FAILED(hr))
++            return hr;
++        return result->GetObject(object);
++    }
++
++private:
++    ULONG m_refCount { 1 };
++    COMPtr<IUnknown> m_source; // Set before the engine is given a source.
++};
++
++#if ENABLE(MEDIA_SOURCE)
++class MediaPlayerPrivateMediaEngine::MediaSourceNotify final : public IMFMediaSourceExtensionNotify {
++public:
++    MediaSourceNotify() = default;
++    explicit MediaSourceNotify(MediaPlayerPrivateMediaEngine& owner)
++        : m_owner(owner)
++    {
++    }
++
++    void detach() { m_owner = nullptr; }
++
++    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) final
++    {
++        if (!object)
++            return E_POINTER;
++        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFMediaSourceExtensionNotify)) {
++            *object = static_cast<IMFMediaSourceExtensionNotify*>(this);
++            AddRef();
++            return S_OK;
++        }
++        *object = nullptr;
++        return E_NOINTERFACE;
++    }
++
++    ULONG STDMETHODCALLTYPE AddRef() final { return InterlockedIncrement(&m_refCount); }
++
++    ULONG STDMETHODCALLTYPE Release() final
++    {
++        ULONG refCount = InterlockedDecrement(&m_refCount);
++        if (!refCount)
++            delete this;
++        return refCount;
++    }
++
++    void STDMETHODCALLTYPE OnSourceOpen() final
++    {
++        callOnMainThread([protectedThis = COMPtr<MediaSourceNotify>(this)] {
++            if (RefPtr owner = protectedThis->m_owner.get())
++                owner->mediaSourceOpened();
++        });
++    }
++
++    void STDMETHODCALLTYPE OnSourceEnded() final { }
++    void STDMETHODCALLTYPE OnSourceClose() final { }
++
++private:
++    ULONG m_refCount { 1 };
++    WeakPtr<MediaPlayerPrivateMediaEngine> m_owner; // Main thread only.
++};
++#endif
++
++MediaPlayerPrivateMediaEngine::MediaPlayerPrivateMediaEngine(MediaPlayer& player)
++    : m_player(player)
++    , m_frameTimer(*this, &MediaPlayerPrivateMediaEngine::frameTimerFired)
++{
++}
++
++MediaPlayerPrivateMediaEngine::~MediaPlayerPrivateMediaEngine()
++{
++    m_frameTimer.stop();
++    destroyEngine();
++}
++
++class MediaPlayerFactoryMediaEngine final : public MediaPlayerFactory {
++    WTF_MAKE_TZONE_ALLOCATED(MediaPlayerFactoryMediaEngine);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(MediaPlayerFactoryMediaEngine);
++private:
++    MediaPlayerEnums::MediaEngineIdentifier identifier() const final { return MediaPlayerEnums::MediaEngineIdentifier::MediaFoundation; };
++
++    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer& player) const final
++    {
++        return adoptRef(*new MediaPlayerPrivateMediaEngine(player));
++    }
++
++    void getSupportedTypes(HashSet<String>& types) const final
++    {
++        return MediaPlayerPrivateMediaEngine::getSupportedTypes(types);
++    }
++
++    MediaPlayer::SupportsType supportsTypeAndCodecs(const MediaEngineSupportParameters& parameters) const final
++    {
++        return MediaPlayerPrivateMediaEngine::supportsType(parameters);
++    }
++};
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(MediaPlayerFactoryMediaEngine);
++
++static IMFMediaEngineClassFactory* engineClassFactory()
++{
++    static IMFMediaEngineClassFactory* factory = [] () -> IMFMediaEngineClassFactory* {
++        // The engine needs COM on this thread and a started Media Foundation.
++        HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
++        if (FAILED(hr) && hr != RPC_E_CHANGED_MODE)
++            return nullptr;
++        if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_FULL)))
++            return nullptr;
++        IMFMediaEngineClassFactory* created = nullptr;
++        if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&created))))
++            return nullptr;
++        return created; // Kept for the life of the process.
++    }();
++    return factory;
++}
++
++static bool isMediaEngineAvailable()
++{
++    return !!engineClassFactory();
++}
++
++#if ENABLE(MEDIA_SOURCE)
++static COMPtr<IMFMediaSourceExtension> createMediaSourceExtension(IMFMediaSourceExtensionNotify* notify)
++{
++    IMFMediaEngineClassFactory* factory = engineClassFactory();
++    if (!factory)
++        return nullptr;
++    COMPtr<IMFMediaEngineClassFactoryEx> factoryEx;
++    if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&factoryEx))))
++        return nullptr;
++    COMPtr<IMFAttributes> attributes;
++    if (FAILED(MFCreateAttributes(&attributes, 3)))
++        return nullptr;
++    attributes->SetUnknown(MF_MSE_CALLBACK, notify);
++    attributes->SetUINT32(MF_MSE_VP9_SUPPORT, MF_MSE_VP9_SUPPORT_ON);
++    attributes->SetUINT32(MF_MSE_OPUS_SUPPORT, MF_MSE_OPUS_SUPPORT_ON);
++    COMPtr<IMFMediaSourceExtension> mediaSource;
++    HRESULT hr = factoryEx->CreateMediaSourceExtension(0, attributes.get(), &mediaSource);
++    if (FAILED(hr)) {
++        mediaEngineLog("MSE object creation failed (0x%08lx)", static_cast<unsigned long>(hr));
++        return nullptr;
++    }
++    return mediaSource;
++}
++
++// An MSE object kept only to answer MediaSource.isTypeSupported().
++static Lock probeLock;
++
++static IMFMediaSourceExtension* probeMediaSource()
++{
++    static IMFMediaSourceExtension* probe = [] () -> IMFMediaSourceExtension* {
++        COMPtr<MediaPlayerPrivateMediaEngine::MediaSourceNotify> notify = adoptCOM(new MediaPlayerPrivateMediaEngine::MediaSourceNotify);
++        return createMediaSourceExtension(notify.get()).leakRef();
++    }();
++    return probe;
++}
++
++static bool isPlatformMediaSourceTypeSupported(const String& type)
++{
++    Locker locker { probeLock };
++    IMFMediaSourceExtension* probe = probeMediaSource();
++    if (!probe)
++        return false;
++    Vector<wchar_t> wideType = type.wideCharacters();
++    BSTR typeString = SysAllocString(wideType.span().data());
++    if (!typeString)
++        return false;
++    bool supported = probe->IsTypeSupported(typeString);
++    SysFreeString(typeString);
++    return supported;
++}
++
++// Frames are copied out as 8-bit BGRA, which would flatten HDR video; the
++// sites that offer it fall back to SDR formats when it is refused.
++static bool isHighDynamicRangeCodec(const String& codec)
++{
++    if (codec.startsWith("vp09.02"_s) || codec.startsWith("vp09.03"_s))
++        return true;
++    if (codec.startsWith("av01."_s)) {
++        // av01.P.LLT.DD: DD is the bit depth.
++        auto fields = codec.split('.');
++        if (fields.size() >= 4 && fields[3] != "08"_s && fields[3] != "8"_s)
++            return true;
++    }
++    return codec.startsWith("hev1.2"_s) || codec.startsWith("hvc1.2"_s) || codec.startsWith("dvh"_s);
++}
++
++String MediaPlayerPrivateMediaEngine::platformMediaSourceType(const ContentType& contentType)
++{
++    String container = contentType.containerType().convertToASCIILowercase();
++    if (container.isEmpty())
++        return { };
++
++    Vector<String> codecs;
++    for (auto& codec : contentType.codecs()) {
++        String lowercase = codec.convertToASCIILowercase();
++        if (isHighDynamicRangeCodec(lowercase))
++            return { };
++        codecs.append(WTF::move(lowercase));
++    }
++
++    auto typeWithCodecs = [&](const Vector<String>& list) {
++        if (list.isEmpty())
++            return container;
++        StringBuilder builder;
++        builder.append(container, "; codecs=\""_s);
++        for (size_t i = 0; i < list.size(); ++i) {
++            if (i)
++                builder.append(',');
++            builder.append(list[i]);
++        }
++        builder.append('"');
++        return builder.toString();
++    };
++
++    String type = typeWithCodecs(codecs);
++    if (isPlatformMediaSourceTypeSupported(type))
++        return type;
++
++    // Media Foundation knows the short VP8 and VP9 codec names better.
++    bool shortened = false;
++    Vector<String> shortCodecs;
++    for (auto& codec : codecs) {
++        if (codec.startsWith("vp09."_s)) {
++            shortCodecs.append("vp9"_s);
++            shortened = true;
++        } else if (codec.startsWith("vp08."_s)) {
++            shortCodecs.append("vp8"_s);
++            shortened = true;
++        } else
++            shortCodecs.append(codec);
++    }
++    if (shortened) {
++        String shortType = typeWithCodecs(shortCodecs);
++        if (isPlatformMediaSourceTypeSupported(shortType))
++            return shortType;
++    }
++    return { };
++}
++#endif // ENABLE(MEDIA_SOURCE)
++
++void MediaPlayerPrivateMediaEngine::registerMediaEngine(MediaEngineRegistrar registrar)
++{
++    if (isMediaEngineAvailable())
++        registrar(makeUnique<MediaPlayerFactoryMediaEngine>());
++}
++
++// Only the adaptive streaming formats are claimed by type. Everything else
++// stays with the Media Foundation player, and reaches this engine only when
++// that player fails to open it (an untyped HLS or DASH URL, for example).
++static const HashSet<String>& streamingTypes()
++{
++    static NeverDestroyed<HashSet<String>> types(HashSet<String> {
++        "application/vnd.apple.mpegurl"_s,
++        "application/x-mpegurl"_s,
++        "audio/mpegurl"_s,
++        "audio/x-mpegurl"_s,
++        "application/dash+xml"_s,
++    });
++    return types;
++}
++
++void MediaPlayerPrivateMediaEngine::getSupportedTypes(HashSet<String>& types)
++{
++    types = streamingTypes();
++}
++
++MediaPlayer::SupportsType MediaPlayerPrivateMediaEngine::supportsType(const MediaEngineSupportParameters& parameters)
++{
++#if ENABLE(MEDIA_SOURCE)
++    if (parameters.platformType == PlatformMediaDecodingType::MediaSource) {
++        // A MediaSource load comes without a type; this is the engine for it.
++        if (parameters.type.containerType().isEmpty())
++            return MediaPlayer::SupportsType::MayBeSupported;
++        return platformMediaSourceType(parameters.type).isNull() ? MediaPlayer::SupportsType::IsNotSupported : MediaPlayer::SupportsType::IsSupported;
++    }
++#endif
++    if (parameters.platformType != PlatformMediaDecodingType::FileOrHLS || parameters.type.isEmpty())
++        return MediaPlayer::SupportsType::IsNotSupported;
++
++    if (streamingTypes().contains(parameters.type.containerType().convertToASCIILowercase()))
++        return MediaPlayer::SupportsType::MayBeSupported;
++
++    return MediaPlayer::SupportsType::IsNotSupported;
++}
++
++bool MediaPlayerPrivateMediaEngine::createEngine(bool forMediaSource)
++{
++    // Each load gets an engine of its own, set up for its kind of source.
++    destroyEngine();
++
++    IMFMediaEngineClassFactory* factory = engineClassFactory();
++    if (!factory)
++        return false;
++
++    // A device of our own, shared with the engine through the DXGI manager.
++    // The engine uses it on its own threads, hence multithread protection.
++    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
++    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &m_device, nullptr, &m_context);
++    if (FAILED(hr)) {
++        mediaEngineLog("hardware D3D11 device failed (0x%08lx), trying WARP", hr);
++        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &m_device, nullptr, &m_context);
++    }
++    if (FAILED(hr)) {
++        mediaEngineLog("D3D11 device failed (0x%08lx)", hr);
++        return false;
++    }
++
++    COMPtr<ID3D11Multithread> multithread;
++    if (SUCCEEDED(m_device->QueryInterface(IID_PPV_ARGS(&multithread))))
++        multithread->SetMultithreadProtected(TRUE);
++
++    UINT resetToken = 0;
++    if (FAILED(hr = MFCreateDXGIDeviceManager(&resetToken, &m_deviceManager))
++        || FAILED(hr = m_deviceManager->ResetDevice(m_device.get(), resetToken))) {
++        mediaEngineLog("DXGI device manager failed (0x%08lx)", hr);
++        return false;
++    }
++
++    m_notify = adoptCOM(new Notify(*this));
++
++    COMPtr<IMFAttributes> attributes;
++    if (FAILED(hr = MFCreateAttributes(&attributes, 7))
++        || FAILED(hr = attributes->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, m_notify.get()))
++        || FAILED(hr = attributes->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, m_deviceManager.get()))
++        || FAILED(hr = attributes->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM))) {
++        mediaEngineLog("engine attributes failed (0x%08lx)", hr);
++        return false;
++    }
++
++#if ENABLE(MEDIA_SOURCE)
++    if (forMediaSource) {
++        // The engine opens the MSE object through this extension, and plays
++        // it as EdgeHTML did.
++        m_extension = adoptCOM(new EngineExtension);
++        attributes->SetUnknown(MF_MEDIA_ENGINE_EXTENSION, m_extension.get());
++        attributes->SetGUID(MF_MEDIA_ENGINE_BROWSER_COMPATIBILITY_MODE, MF_MEDIA_ENGINE_BROWSER_COMPATIBILITY_MODE_IE_EDGE);
++        attributes->SetUINT32(MF_MSE_VP9_SUPPORT, MF_MSE_VP9_SUPPORT_ON);
++        attributes->SetUINT32(MF_MSE_OPUS_SUPPORT, MF_MSE_OPUS_SUPPORT_ON);
++    }
++#else
++    UNUSED_PARAM(forMediaSource);
++#endif
++
++    if (FAILED(hr = factory->CreateInstance(0, attributes.get(), &m_engine))) {
++        mediaEngineLog("media engine creation failed (0x%08lx)", hr);
++        m_engine = nullptr;
++        return false;
++    }
++
++    m_engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
++    m_engine->SetVolume(m_volume);
++    m_engine->SetMuted(m_muted);
++    if (m_rate > 0) {
++        m_engine->SetDefaultPlaybackRate(m_rate);
++        m_engine->SetPlaybackRate(m_rate);
++    }
++    return true;
++}
++
++void MediaPlayerPrivateMediaEngine::destroyEngine()
++{
++#if ENABLE(MEDIA_SOURCE)
++    if (m_mediaSourceNotify)
++        m_mediaSourceNotify->detach();
++    if (RefPtr mediaSourcePrivate = std::exchange(m_mediaSourcePrivate, nullptr))
++        mediaSourcePrivate->detachPlayer();
++    m_mediaSourceNotify = nullptr;
++    m_mediaSource = nullptr;
++    m_mediaSourceClient = nullptr;
++#endif
++    if (m_notify)
++        m_notify->detach();
++    if (m_engine)
++        m_engine->Shutdown();
++    m_engine = nullptr;
++    m_notify = nullptr;
++    m_extension = nullptr;
++    m_stagingTexture = nullptr;
++    m_frameTexture = nullptr;
++    m_textureWidth = 0;
++    m_textureHeight = 0;
++    m_deviceManager = nullptr;
++    m_context = nullptr;
++    m_device = nullptr;
++}
++
++void MediaPlayerPrivateMediaEngine::resetState()
++{
++    m_frameTimer.stop();
++    m_readyState = MediaPlayer::ReadyState::HaveNothing;
++    m_currentFrame = nullptr;
++    m_reportedFirstFrame = false;
++    m_needsFrame = true;
++    m_hasVideo = false;
++    m_hasAudio = false;
++    m_naturalSize = { };
++    if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
++        seekPromise->reject(PlatformMediaError::Cancelled);
++}
++
++void MediaPlayerPrivateMediaEngine::load(const String& url)
++{
++    RefPtr player = m_player.get();
++    if (!player)
++        return;
++
++    resetState();
++    if (!createEngine(false)) {
++        setNetworkState(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++
++    Vector<wchar_t> wideURL = url.wideCharacters();
++    BSTR source = SysAllocString(wideURL.span().data());
++    if (!source) {
++        setNetworkState(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++
++    mediaEngineLog("load %.200ls", wideURL.span().data());
++
++    // Setting the source starts loading, as it does for a <video> element.
++    HRESULT hr = m_engine->SetSource(source);
++    SysFreeString(source);
++    if (FAILED(hr)) {
++        mediaEngineLog("SetSource failed (0x%08lx)", hr);
++        setNetworkState(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++
++    setNetworkState(MediaPlayer::NetworkState::Loading);
++    player->readyStateChanged();
++}
++
++#if ENABLE(MEDIA_SOURCE)
++void MediaPlayerPrivateMediaEngine::load(const URL&, const LoadOptions&, MediaSourcePrivateClient& client)
++{
++    RefPtr player = m_player.get();
++    if (!player)
++        return;
++
++    resetState();
++    if (!createEngine(true)) {
++        setNetworkState(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++
++    m_mediaSourceNotify = adoptCOM(new MediaSourceNotify(*this));
++    m_mediaSource = createMediaSourceExtension(m_mediaSourceNotify.get());
++    if (!m_mediaSource) {
++        setNetworkState(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++    m_mediaSourceClient = client;
++    m_extension->setMediaSource(m_mediaSource.get());
++
++    // The engine asks the extension for this source; it opens the MSE
++    // object, and mediaSourceOpened() then opens the MediaSource.
++    BSTR source = SysAllocString(L"orion-media-source:");
++    HRESULT hr = m_engine->SetSource(source);
++    SysFreeString(source);
++    mediaEngineLog("load MediaSource: 0x%08lx", static_cast<unsigned long>(hr));
++    if (FAILED(hr)) {
++        setNetworkState(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++
++    setNetworkState(MediaPlayer::NetworkState::Loading);
++    player->readyStateChanged();
++}
++
++void MediaPlayerPrivateMediaEngine::mediaSourceOpened()
++{
++    // Media Foundation opens the source again after endOfStream() when more
++    // media is appended; WebCore tracks that itself.
++    if (m_mediaSourcePrivate || !m_mediaSource)
++        return;
++    RefPtr client = m_mediaSourceClient.get();
++    if (!client)
++        return;
++    mediaEngineLog("MediaSource open");
++    m_mediaSourcePrivate = MediaSourcePrivateMediaEngine::create(*client, *this, m_mediaSource.get());
++    client->setPrivateAndOpen(Ref { *m_mediaSourcePrivate });
++}
++
++void MediaPlayerPrivateMediaEngine::mediaSourceDurationChanged()
++{
++    if (RefPtr player = m_player.get())
++        player->durationChanged();
++}
++#endif
++
++const Logger& MediaPlayerPrivateMediaEngine::mediaPlayerLogger()
++{
++    if (RefPtr player = m_player.get())
++        return player->mediaPlayerLogger();
++    return emptyLogger();
++}
++
++uint64_t MediaPlayerPrivateMediaEngine::mediaPlayerLogIdentifier()
++{
++    if (RefPtr player = m_player.get())
++        return player->mediaPlayerLogIdentifier();
++    return 0;
++}
++
++void MediaPlayerPrivateMediaEngine::cancelLoad()
++{
++    resetState();
++    destroyEngine();
++    m_networkState = MediaPlayer::NetworkState::Empty;
++}
++
++void MediaPlayerPrivateMediaEngine::play()
++{
++    if (m_engine)
++        m_engine->Play();
++}
++
++void MediaPlayerPrivateMediaEngine::pause()
++{
++    if (m_engine)
++        m_engine->Pause();
++}
++
++FloatSize MediaPlayerPrivateMediaEngine::naturalSize() const
++{
++    return m_naturalSize;
++}
++
++void MediaPlayerPrivateMediaEngine::setPageIsVisible(bool visible)
++{
++    if (visible && !m_pageIsVisible)
++        m_needsFrame = true;
++    m_pageIsVisible = visible;
++}
++
++Ref<MediaTimePromise> MediaPlayerPrivateMediaEngine::seekToTarget(const SeekTarget& target)
++{
++    m_seekPromise.emplace(PlatformMediaError::Cancelled);
++    Ref<MediaTimePromise> promise = *m_seekPromise;
++
++    // Before metadata the engine only records the start position and sends
++    // no seeked event, so the seek counts as done right away.
++    if (!m_engine || m_engine->GetReadyState() == MF_MEDIA_ENGINE_READY_HAVE_NOTHING) {
++        if (m_engine)
++            m_engine->SetCurrentTime(target.time.toDouble());
++        std::exchange(m_seekPromise, std::nullopt)->resolve(target.time);
++        return promise;
++    }
++
++    HRESULT hr = m_engine->SetCurrentTime(target.time.toDouble());
++    if (FAILED(hr)) {
++        mediaEngineLog("seek to %.3f failed (0x%08lx)", target.time.toDouble(), hr);
++        std::exchange(m_seekPromise, std::nullopt)->resolve(currentTime());
++    }
++    return promise;
++}
++
++void MediaPlayerPrivateMediaEngine::setRate(float rate)
++{
++    setRateDouble(rate);
++}
++
++void MediaPlayerPrivateMediaEngine::setRateDouble(double rate)
++{
++    if (rate <= 0)
++        return;
++    m_rate = rate;
++    if (m_engine)
++        m_engine->SetPlaybackRate(rate);
++}
++
++double MediaPlayerPrivateMediaEngine::rate() const
++{
++    return m_engine ? m_engine->GetPlaybackRate() : m_rate;
++}
++
++MediaTime MediaPlayerPrivateMediaEngine::duration() const
++{
++#if ENABLE(MEDIA_SOURCE)
++    // A MediaSource's duration is the one its page set.
++    if (m_mediaSourcePrivate)
++        return m_mediaSourcePrivate->duration();
++#endif
++    if (!m_engine)
++        return MediaTime::invalidTime();
++    // NaN until the duration is known, +infinity for a live stream.
++    return MediaTime::createWithDouble(m_engine->GetDuration());
++}
++
++MediaTime MediaPlayerPrivateMediaEngine::currentTime() const
++{
++    if (!m_engine)
++        return MediaTime::zeroTime();
++    double time = m_engine->GetCurrentTime();
++    return std::isfinite(time) ? MediaTime::createWithDouble(time) : MediaTime::zeroTime();
++}
++
++bool MediaPlayerPrivateMediaEngine::paused() const
++{
++    return !m_engine || m_engine->IsPaused();
++}
++
++void MediaPlayerPrivateMediaEngine::setVolume(float volume)
++{
++    m_volume = volume;
++    if (m_engine)
++        m_engine->SetVolume(volume);
++}
++
++void MediaPlayerPrivateMediaEngine::setMuted(bool muted)
++{
++    m_muted = muted;
++    if (m_engine)
++        m_engine->SetMuted(muted);
++}
++
++template<typename Visit>
++static void forEachRange(IMFMediaTimeRange* ranges, const Visit& visit)
++{
++    if (!ranges)
++        return;
++    DWORD count = ranges->GetLength();
++    for (DWORD i = 0; i < count; ++i) {
++        double start = 0;
++        double end = 0;
++        if (SUCCEEDED(ranges->GetStart(i, &start)) && SUCCEEDED(ranges->GetEnd(i, &end)))
++            visit(start, end);
++    }
++}
++
++MediaTime MediaPlayerPrivateMediaEngine::maxTimeSeekable() const
++{
++    COMPtr<IMFMediaTimeRange> ranges;
++    if (!m_engine || FAILED(m_engine->GetSeekable(&ranges)))
++        return MediaTime::zeroTime();
++    double maximum = 0;
++    forEachRange(ranges.get(), [&](double, double end) {
++        maximum = std::max(maximum, end);
++    });
++    return MediaTime::createWithDouble(maximum);
++}
++
++MediaTime MediaPlayerPrivateMediaEngine::minTimeSeekable() const
++{
++    COMPtr<IMFMediaTimeRange> ranges;
++    if (!m_engine || FAILED(m_engine->GetSeekable(&ranges)))
++        return MediaTime::zeroTime();
++    std::optional<double> minimum;
++    forEachRange(ranges.get(), [&](double start, double) {
++        minimum = std::min(minimum.value_or(start), start);
++    });
++    return MediaTime::createWithDouble(minimum.value_or(0));
++}
++
++const PlatformTimeRanges& MediaPlayerPrivateMediaEngine::seekable() const
++{
++#if ENABLE(MEDIA_SOURCE)
++    if (m_mediaSourcePrivate) {
++        m_seekable = m_mediaSourcePrivate->seekable();
++        return m_seekable;
++    }
++#endif
++    return MediaPlayerPrivateInterface::seekable();
++}
++
++const PlatformTimeRanges& MediaPlayerPrivateMediaEngine::buffered() const
++{
++#if ENABLE(MEDIA_SOURCE)
++    if (m_mediaSourcePrivate) {
++        m_buffered = m_mediaSourcePrivate->buffered();
++        return m_buffered;
++    }
++#endif
++    m_buffered.clear();
++    COMPtr<IMFMediaTimeRange> ranges;
++    if (m_engine && SUCCEEDED(m_engine->GetBuffered(&ranges))) {
++        forEachRange(ranges.get(), [&](double start, double end) {
++            if (std::isfinite(start) && std::isfinite(end) && end > start)
++                m_buffered.add(MediaTime::createWithDouble(start), MediaTime::createWithDouble(end));
++        });
++    }
++    return m_buffered;
++}
++
++bool MediaPlayerPrivateMediaEngine::didLoadingProgress() const
++{
++    return std::exchange(m_didLoadingProgress, false);
++}
++
++void MediaPlayerPrivateMediaEngine::paint(GraphicsContext& context, const FloatRect& rect)
++{
++    if (context.paintingDisabled() || !m_currentFrame)
++        return;
++    IntSize size = m_currentFrame->size();
++    context.drawNativeImage(*m_currentFrame, rect, FloatRect(0, 0, size.width(), size.height()));
++}
++
++RefPtr<NativeImage> MediaPlayerPrivateMediaEngine::nativeImageForCurrentTime()
++{
++    return m_currentFrame;
++}
++
++ColorSpace MediaPlayerPrivateMediaEngine::colorSpace()
++{
++    return ColorSpace::SRGB();
++}
++
++void MediaPlayerPrivateMediaEngine::setNetworkState(MediaPlayer::NetworkState state)
++{
++    if (m_networkState == state)
++        return;
++    m_networkState = state;
++    if (RefPtr player = m_player.get())
++        player->networkStateChanged();
++}
++
++void MediaPlayerPrivateMediaEngine::updateReadyState()
++{
++    if (!m_engine)
++        return;
++    USHORT engineState = m_engine->GetReadyState();
++    // The engine's states match the HTML ones one to one.
++    auto state = static_cast<MediaPlayer::ReadyState>(std::min<USHORT>(engineState, MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA));
++    if (state == m_readyState)
++        return;
++    m_readyState = state;
++    if (RefPtr player = m_player.get())
++        player->readyStateChanged();
++}
++
++void MediaPlayerPrivateMediaEngine::updateMetadata()
++{
++    RefPtr player = m_player.get();
++    if (!m_engine || !player)
++        return;
++
++    bool hasVideo = m_engine->HasVideo();
++    bool hasAudio = m_engine->HasAudio();
++
++    FloatSize size;
++    DWORD width = 0;
++    DWORD height = 0;
++    if (hasVideo && SUCCEEDED(m_engine->GetNativeVideoSize(&width, &height)) && width && height) {
++        size = FloatSize(width, height);
++        // Apply the pixel aspect ratio of anamorphic video.
++        DWORD aspectX = 0;
++        DWORD aspectY = 0;
++        if (SUCCEEDED(m_engine->GetVideoAspectRatio(&aspectX, &aspectY)) && aspectX && aspectY && aspectX != aspectY)
++            size.setWidth(size.width() * aspectX / aspectY);
++    }
++
++    if (hasVideo != m_hasVideo || hasAudio != m_hasAudio) {
++        m_hasVideo = hasVideo;
++        m_hasAudio = hasAudio;
++        player->characteristicChanged();
++    }
++
++    if (size != m_naturalSize) {
++        mediaEngineLog("video size %lux%lu", width, height);
++        m_naturalSize = size;
++        player->sizeChanged();
++    }
++
++    if (m_hasVideo && !m_frameTimer.isActive())
++        m_frameTimer.startRepeating(16_ms);
++}
++
++void MediaPlayerPrivateMediaEngine::engineEvent(DWORD event, DWORD_PTR param1, DWORD param2)
++{
++    RefPtr player = m_player.get();
++    if (!player || !m_engine)
++        return;
++
++    switch (event) {
++    case MF_MEDIA_ENGINE_EVENT_LOADSTART:
++        setNetworkState(MediaPlayer::NetworkState::Loading);
++        break;
++    case MF_MEDIA_ENGINE_EVENT_PROGRESS:
++        m_didLoadingProgress = true;
++        if (m_networkState == MediaPlayer::NetworkState::Idle)
++            setNetworkState(MediaPlayer::NetworkState::Loading);
++        break;
++    case MF_MEDIA_ENGINE_EVENT_SUSPEND:
++        if (m_networkState == MediaPlayer::NetworkState::Loading)
++            setNetworkState(MediaPlayer::NetworkState::Idle);
++        break;
++    case MF_MEDIA_ENGINE_EVENT_DOWNLOADCOMPLETE:
++        setNetworkState(MediaPlayer::NetworkState::Loaded);
++        break;
++    case MF_MEDIA_ENGINE_EVENT_ERROR: {
++        auto code = static_cast<MF_MEDIA_ENGINE_ERR>(param1);
++        mediaEngineLog("error %u (0x%08lx)", static_cast<unsigned>(code), static_cast<unsigned long>(param2));
++        switch (code) {
++        case MF_MEDIA_ENGINE_ERR_ABORTED:
++            break;
++        case MF_MEDIA_ENGINE_ERR_NETWORK:
++            setNetworkState(MediaPlayer::NetworkState::NetworkError);
++            break;
++        case MF_MEDIA_ENGINE_ERR_DECODE:
++        case MF_MEDIA_ENGINE_ERR_ENCRYPTED:
++            setNetworkState(MediaPlayer::NetworkState::DecodeError);
++            break;
++        default:
++            setNetworkState(MediaPlayer::NetworkState::FormatError);
++            break;
++        }
++        break;
++    }
++    case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:
++        updateMetadata();
++        mediaEngineLog("metadata: video %d, audio %d, duration %.3f", m_hasVideo, m_hasAudio, m_engine->GetDuration());
++        player->durationChanged();
++        updateReadyState();
++        break;
++    case MF_MEDIA_ENGINE_EVENT_FORMATCHANGE:
++    case MF_MEDIA_ENGINE_EVENT_TRACKSCHANGE:
++        updateMetadata();
++        m_needsFrame = true;
++        break;
++    case MF_MEDIA_ENGINE_EVENT_LOADEDDATA:
++    case MF_MEDIA_ENGINE_EVENT_CANPLAY:
++    case MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH:
++    case MF_MEDIA_ENGINE_EVENT_WAITING:
++    case MF_MEDIA_ENGINE_EVENT_PLAYING:
++    case MF_MEDIA_ENGINE_EVENT_STALLED:
++    case MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED:
++    case MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED:
++        updateReadyState();
++        break;
++    case MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE:
++        player->durationChanged();
++        break;
++    case MF_MEDIA_ENGINE_EVENT_PLAY:
++    case MF_MEDIA_ENGINE_EVENT_PAUSE:
++        player->playbackStateChanged();
++        break;
++    case MF_MEDIA_ENGINE_EVENT_RATECHANGE:
++        player->rateChanged();
++        break;
++    case MF_MEDIA_ENGINE_EVENT_SEEKED:
++        m_needsFrame = true;
++        if (m_seekPromise)
++            std::exchange(m_seekPromise, std::nullopt)->resolve(currentTime());
++        updateReadyState();
++        player->timeChanged();
++        break;
++    case MF_MEDIA_ENGINE_EVENT_ENDED:
++        player->timeChanged();
++        break;
++    case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
++        m_needsFrame = true;
++        break;
++    default:
++        break;
++    }
++}
++
++void MediaPlayerPrivateMediaEngine::frameTimerFired()
++{
++    if (!m_engine)
++        return;
++
++    // Ask on every tick, visible or not, so that the engine keeps presenting.
++    LONGLONG presentationTime = 0;
++    bool newFrame = m_engine->OnVideoStreamTick(&presentationTime) == S_OK;
++    if (!m_pageIsVisible || (!newFrame && !m_needsFrame))
++        return;
++
++    if (!copyCurrentFrame())
++        return;
++    m_needsFrame = false;
++
++    RefPtr player = m_player.get();
++    if (!player)
++        return;
++    if (!m_reportedFirstFrame) {
++        m_reportedFirstFrame = true;
++        player->firstVideoFrameAvailable();
++    }
++    player->repaint();
++}
++
++bool MediaPlayerPrivateMediaEngine::copyCurrentFrame()
++{
++    DWORD width = 0;
++    DWORD height = 0;
++    if (FAILED(m_engine->GetNativeVideoSize(&width, &height)) || !width || !height)
++        return false;
++
++    if (width != m_textureWidth || height != m_textureHeight) {
++        m_frameTexture = nullptr;
++        m_stagingTexture = nullptr;
++
++        D3D11_TEXTURE2D_DESC description { };
++        description.Width = width;
++        description.Height = height;
++        description.MipLevels = 1;
++        description.ArraySize = 1;
++        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++        description.SampleDesc.Count = 1;
++        description.Usage = D3D11_USAGE_DEFAULT;
++        description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++        if (FAILED(m_device->CreateTexture2D(&description, nullptr, &m_frameTexture)))
++            return false;
++
++        description.Usage = D3D11_USAGE_STAGING;
++        description.BindFlags = 0;
++        description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++        if (FAILED(m_device->CreateTexture2D(&description, nullptr, &m_stagingTexture))) {
++            m_frameTexture = nullptr;
++            return false;
++        }
++
++        m_textureWidth = width;
++        m_textureHeight = height;
++
++        // The stream switched quality or the size became known.
++        if (FloatSize(width, height) != m_naturalSize)
++            updateMetadata();
++    }
++
++    MFVideoNormalizedRect source { 0, 0, 1, 1 };
++    RECT destination { 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
++    MFARGB border { 0, 0, 0, 255 };
++    HRESULT hr = m_engine->TransferVideoFrame(m_frameTexture.get(), &source, &destination, &border);
++    if (FAILED(hr))
++        return false;
++
++    m_context->CopyResource(m_stagingTexture.get(), m_frameTexture.get());
++
++    D3D11_MAPPED_SUBRESOURCE mapped;
++    if (FAILED(m_context->Map(m_stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped)))
++        return false;
++
++    size_t rowBytes = static_cast<size_t>(width) * 4;
++    sk_sp<SkData> pixels = SkData::MakeUninitialized(rowBytes * height);
++    auto* destinationRow = static_cast<uint8_t*>(pixels->writable_data());
++    auto* sourceRow = static_cast<const uint8_t*>(mapped.pData);
++    for (DWORD y = 0; y < height; ++y) {
++        memcpy(destinationRow, sourceRow, rowBytes);
++        destinationRow += rowBytes;
++        sourceRow += mapped.RowPitch;
++    }
++    m_context->Unmap(m_stagingTexture.get(), 0);
++
++    auto info = SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
++    auto image = SkImages::RasterFromData(info, WTF::move(pixels), rowBytes);
++    if (!image)
++        return false;
++    m_currentFrame = NativeImage::create(WTF::move(image));
++    return !!m_currentFrame;
++}
++
++void createMediaPlayerDecodingConfigurationMediaEngine(PlatformMediaDecodingConfiguration&& configuration, Function<void(PlatformMediaCapabilitiesDecodingInfo&&)>&& callback)
++{
++    auto isPlayable = [&](const String& contentType) {
++        MediaEngineSupportParameters parameters;
++        parameters.platformType = configuration.type;
++        parameters.type = ContentType { contentType };
++        return MediaPlayer::supportsType(parameters) != MediaPlayer::SupportsType::IsNotSupported;
++    };
++
++    bool supported = configuration.video || configuration.audio;
++    if (auto& video = configuration.video) {
++        supported &= isPlayable(video->contentType);
++        // Frames are copied out as 8-bit BGRA: no HDR.
++        if (video->hdrMetadataType || (video->transferFunction && *video->transferFunction != PlatformMediaCapabilitiesTransferFunction::SRGB))
++            supported = false;
++    }
++    if (auto& audio = configuration.audio)
++        supported &= isPlayable(audio->contentType);
++
++    PlatformMediaCapabilitiesDecodingInfo info;
++    info.supported = supported;
++    // Media Foundation decodes in hardware where the GPU can.
++    info.smooth = supported;
++    info.powerEfficient = supported;
++    info.configuration = WTF::move(configuration);
++    callback(WTF::move(info));
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
+diff --git a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.h b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.h
+new file mode 100644
+index 00000000..9594e2c9
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.h
+@@ -0,0 +1,197 @@
++/*
++ * Copyright (C) 2026 Orion for Windows contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++
++#include "COMPtr.h"
++#include "MediaPlayerPrivate.h"
++#if ENABLE(MEDIA_SOURCE)
++#include "MediaSourcePrivateClient.h"
++#endif
++#include "PlatformTimeRanges.h"
++#include "Timer.h"
++
++#include <d3d11.h>
++#include <mfapi.h>
++#include <mfmediaengine.h>
++
++#include <wtf/RefCounted.h>
++#include <wtf/TZoneMalloc.h>
++#include <wtf/WeakPtr.h>
++
++namespace WebCore {
++
++class NativeImage;
++#if ENABLE(MEDIA_SOURCE)
++class MediaSourcePrivateMediaEngine;
++#endif
++
++// Appends a line to orion-media.log next to the web process executable.
++#if COMPILER(CLANG)
++__attribute__((format(printf, 1, 2)))
++#endif
++void mediaEngineLog(const char* format, ...);
++
++// Plays HTTP Live Streaming and DASH through the Windows Media Foundation
++// Media Engine (the engine of the EdgeHTML <video> element), which fetches,
++// adapts and decodes the stream itself. MediaPlayerPrivateMediaFoundation,
++// built on the source resolver, cannot open these formats. It also plays
++// Media Source Extensions, on Media Foundation's own MSE implementation
++// (see MediaSourcePrivateMediaEngine). The engine runs in frame-server mode:
++// each new frame is copied from a Direct3D 11 texture into a NativeImage
++// that paint() draws.
++class MediaPlayerPrivateMediaEngine final
++    : public MediaPlayerPrivateInterface
++    , public CanMakeWeakPtr<MediaPlayerPrivateMediaEngine>
++    , public RefCounted<MediaPlayerPrivateMediaEngine> {
++    WTF_MAKE_TZONE_ALLOCATED(MediaPlayerPrivateMediaEngine);
++public:
++    void ref() const final { RefCounted::ref(); }
++    void deref() const final { RefCounted::deref(); }
++
++    explicit MediaPlayerPrivateMediaEngine(MediaPlayer&);
++    ~MediaPlayerPrivateMediaEngine();
++
++    constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::MediaFoundation; }
++
++    static void registerMediaEngine(MediaEngineRegistrar);
++    static void getSupportedTypes(HashSet<String>&);
++    static MediaPlayer::SupportsType supportsType(const MediaEngineSupportParameters&);
++
++    void load(const String& url) final;
++#if ENABLE(MEDIA_SOURCE)
++    void load(const URL&, const LoadOptions&, MediaSourcePrivateClient&) final;
++
++    // The Media Foundation type for an MSE MIME type, or null if
++    // unsupported. Any thread.
++    static String platformMediaSourceType(const ContentType&);
++
++    void mediaSourceDurationChanged();
++#endif
++    void cancelLoad() final;
++
++    void play() final;
++    void pause() final;
++
++    bool supportsFullscreen() const final { return true; }
++
++    FloatSize naturalSize() const final;
++    bool hasVideo() const final { return m_hasVideo; }
++    bool hasAudio() const final { return m_hasAudio; }
++
++    void setPageIsVisible(bool) final;
++
++    Ref<MediaTimePromise> seekToTarget(const SeekTarget&) final;
++    void setRate(float) final;
++    void setRateDouble(double) final;
++    double rate() const final;
++
++    MediaTime duration() const final;
++    MediaTime currentTime() const final;
++    bool paused() const final;
++
++    void setVolume(float) final;
++    void setMuted(bool) final;
++
++    MediaPlayer::NetworkState networkState() const final { return m_networkState; }
++    MediaPlayer::ReadyState readyState() const final { return m_readyState; }
++
++    MediaTime maxTimeSeekable() const final;
++    MediaTime minTimeSeekable() const final;
++    const PlatformTimeRanges& buffered() const final;
++    const PlatformTimeRanges& seekable() const final;
++    bool didLoadingProgress() const final;
++
++    void paint(GraphicsContext&, const FloatRect&) final;
++    RefPtr<NativeImage> nativeImageForCurrentTime() final;
++    bool hasAvailableVideoFrame() const final { return !!m_currentFrame; }
++    ColorSpace colorSpace() final;
++
++    // Main thread; the engine's notifications arrive here (EventNotify).
++    void engineEvent(DWORD event, DWORD_PTR param1, DWORD param2);
++#if ENABLE(MEDIA_SOURCE)
++    // Main thread; the MSE object was attached to the engine.
++    void mediaSourceOpened();
++#endif
++
++    const Logger& mediaPlayerLogger();
++    uint64_t mediaPlayerLogIdentifier();
++
++    class MediaSourceNotify;
++
++private:
++    class Notify;
++    class EngineExtension;
++
++    bool createEngine(bool forMediaSource);
++    void destroyEngine();
++    void resetState();
++    void updateReadyState();
++    void updateMetadata();
++    void setNetworkState(MediaPlayer::NetworkState);
++    void frameTimerFired();
++    bool copyCurrentFrame();
++
++    ThreadSafeWeakPtr<MediaPlayer> m_player;
++    COMPtr<ID3D11Device> m_device;
++    COMPtr<ID3D11DeviceContext> m_context;
++    COMPtr<IMFDXGIDeviceManager> m_deviceManager;
++    COMPtr<IMFMediaEngine> m_engine;
++    COMPtr<Notify> m_notify;
++    COMPtr<EngineExtension> m_extension;
++#if ENABLE(MEDIA_SOURCE)
++    COMPtr<IMFMediaSourceExtension> m_mediaSource;
++    COMPtr<MediaSourceNotify> m_mediaSourceNotify;
++    ThreadSafeWeakPtr<MediaSourcePrivateClient> m_mediaSourceClient;
++    RefPtr<MediaSourcePrivateMediaEngine> m_mediaSourcePrivate;
++#endif
++    COMPtr<ID3D11Texture2D> m_frameTexture;
++    COMPtr<ID3D11Texture2D> m_stagingTexture;
++    DWORD m_textureWidth { 0 };
++    DWORD m_textureHeight { 0 };
++    RefPtr<NativeImage> m_currentFrame;
++    Timer m_frameTimer;
++    std::optional<MediaTimePromise::AutoRejectProducer> m_seekPromise;
++    mutable PlatformTimeRanges m_buffered;
++    mutable PlatformTimeRanges m_seekable;
++    mutable bool m_didLoadingProgress { false };
++    FloatSize m_naturalSize;
++    MediaPlayer::NetworkState m_networkState { MediaPlayer::NetworkState::Empty };
++    MediaPlayer::ReadyState m_readyState { MediaPlayer::ReadyState::HaveNothing };
++    double m_rate { 1 };
++    float m_volume { 1 };
++    bool m_muted { false };
++    bool m_hasVideo { false };
++    bool m_hasAudio { false };
++    bool m_pageIsVisible { false };
++    bool m_needsFrame { true };
++    bool m_reportedFirstFrame { false };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
+diff --git a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.cpp b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.cpp
+index 4c496abe..e801bdd3 100644
+--- a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.cpp
++++ b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.cpp
+@@ -209,7 +209,7 @@ void MediaPlayerPrivateMediaFoundation::getSupportedTypes(HashSet<String>& types
+ 
+ MediaPlayer::SupportsType MediaPlayerPrivateMediaFoundation::supportsType(const MediaEngineSupportParameters& parameters)
+ {
+-    if (parameters.type.isEmpty())
++    if (parameters.type.isEmpty() || parameters.platformType != PlatformMediaDecodingType::FileOrHLS)
+         return MediaPlayer::SupportsType::IsNotSupported;
+ 
+     if (mimeTypeCache().contains(parameters.type.containerType()))
+@@ -237,6 +237,15 @@ void MediaPlayerPrivateMediaFoundation::load(const String& url)
+     player->readyStateChanged();
+ }
+ 
++#if ENABLE(MEDIA_SOURCE)
++void MediaPlayerPrivateMediaFoundation::load(const URL&, const LoadOptions&, MediaSourcePrivateClient&)
++{
++    m_networkState = MediaPlayer::NetworkState::FormatError;
++    if (auto player = m_player.get())
++        player->networkStateChanged();
++}
++#endif
++
+ void MediaPlayerPrivateMediaFoundation::cancelLoad()
+ {
+     notImplemented();
+diff --git a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.h b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.h
+index 4d27cc96..f81eeada 100644
+--- a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.h
++++ b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaFoundation.h
+@@ -71,6 +71,10 @@ public:
+     static bool isAvailable();
+ 
+     void load(const String& url) final;
++#if ENABLE(MEDIA_SOURCE)
++    // MediaSource is played by MediaPlayerPrivateMediaEngine.
++    void load(const URL&, const LoadOptions&, MediaSourcePrivateClient&) final;
++#endif
+     void cancelLoad() final;
+ 
+     void play() final;
+diff --git a/Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.cpp b/Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.cpp
+new file mode 100644
+index 00000000..225213ec
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.cpp
+@@ -0,0 +1,168 @@
++/*
++ * Copyright (C) 2026 Orion for Windows contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "MediaSourcePrivateMediaEngine.h"
++
++#if ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++
++#include "ContentType.h"
++#include "MediaPlayerPrivateMediaEngine.h"
++#include "MediaSourceConfiguration.h"
++#include "SourceBufferPrivateMediaEngine.h"
++#include <cmath>
++#include <mferror.h>
++#include <wtf/LoggerHelper.h>
++
++namespace WebCore {
++
++Ref<MediaSourcePrivateMediaEngine> MediaSourcePrivateMediaEngine::create(MediaSourcePrivateClient& client, MediaPlayerPrivateMediaEngine& player, IMFMediaSourceExtension* mediaSource)
++{
++    return adoptRef(*new MediaSourcePrivateMediaEngine(client, player, mediaSource));
++}
++
++MediaSourcePrivateMediaEngine::MediaSourcePrivateMediaEngine(MediaSourcePrivateClient& client, MediaPlayerPrivateMediaEngine& player, IMFMediaSourceExtension* mediaSource)
++    : MediaSourcePrivate(client)
++    , m_player(player)
++    , m_mediaSource(mediaSource)
++#if !RELEASE_LOG_DISABLED
++    , m_logger(player.mediaPlayerLogger())
++    , m_logIdentifier(player.mediaPlayerLogIdentifier())
++#endif
++{
++}
++
++MediaSourcePrivateMediaEngine::~MediaSourcePrivateMediaEngine() = default;
++
++RefPtr<MediaPlayerPrivateMediaEngine> MediaSourcePrivateMediaEngine::platformPlayer() const
++{
++    return m_player.get();
++}
++
++RefPtr<MediaPlayerPrivateInterface> MediaSourcePrivateMediaEngine::player() const
++{
++    return m_player.get();
++}
++
++void MediaSourcePrivateMediaEngine::setPlayer(MediaPlayerPrivateInterface* player)
++{
++    // The Media Foundation MSE object belongs to the Media Engine of the
++    // player that created it, so this MediaSource cannot move to another
++    // player; it can only be detached.
++    if (!player)
++        m_player = nullptr;
++}
++
++void MediaSourcePrivateMediaEngine::detachPlayer()
++{
++    m_player = nullptr;
++    m_mediaSource = nullptr;
++}
++
++MediaSourcePrivate::AddStatus MediaSourcePrivateMediaEngine::addSourceBuffer(const ContentType& contentType, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>& sourceBufferPrivate)
++{
++    String platformType = MediaPlayerPrivateMediaEngine::platformMediaSourceType(contentType);
++    if (platformType.isNull())
++        return AddStatus::NotSupported;
++
++    HRESULT result = S_OK;
++    RefPtr sourceBuffer = SourceBufferPrivateMediaEngine::create(*this, contentType, platformType, result);
++    if (!sourceBuffer) {
++        // Media Foundation, like the MSE specification, refuses new source
++        // buffers once media has been appended (QuotaExceededError).
++        return result == E_INVALIDARG || result == MF_E_UNSUPPORTED_BYTESTREAM_TYPE || result == MF_E_INVALIDMEDIATYPE ? AddStatus::NotSupported : AddStatus::ReachedIdLimit;
++    }
++
++    {
++        Locker locker { m_lock };
++        m_sourceBuffers.append(sourceBuffer);
++    }
++    sourceBuffer->setMediaSourceDuration(duration());
++    sourceBufferPrivate = WTF::move(sourceBuffer);
++    return AddStatus::Ok;
++}
++
++void MediaSourcePrivateMediaEngine::removeSourceBuffer(SourceBufferPrivate& sourceBuffer)
++{
++    if (RefPtr platformBuffer = dynamicDowncast<SourceBufferPrivateMediaEngine>(sourceBuffer)) {
++        if (m_mediaSource && platformBuffer->platformBuffer())
++            m_mediaSource->RemoveSourceBuffer(platformBuffer->platformBuffer());
++    }
++    MediaSourcePrivate::removeSourceBuffer(sourceBuffer);
++}
++
++void MediaSourcePrivateMediaEngine::notifyActiveSourceBuffersChanged()
++{
++    // The Media Engine plays every source buffer it has; nothing to do.
++}
++
++void MediaSourcePrivateMediaEngine::durationChanged(const MediaTime& duration)
++{
++    MediaSourcePrivate::durationChanged(duration);
++    if (m_mediaSource && duration.isValid()) {
++        double seconds = duration.toDouble();
++        if (!std::isnan(seconds))
++            m_mediaSource->SetDuration(seconds);
++    }
++    if (RefPtr player = platformPlayer())
++        player->mediaSourceDurationChanged();
++}
++
++void MediaSourcePrivateMediaEngine::markEndOfStream(EndOfStreamStatus status)
++{
++    MediaSourcePrivate::markEndOfStream(status);
++    if (!m_mediaSource)
++        return;
++    MF_MSE_ERROR error = MF_MSE_ERROR_NOERROR;
++    switch (status) {
++    case EndOfStreamStatus::NoError:
++        error = MF_MSE_ERROR_NOERROR;
++        break;
++    case EndOfStreamStatus::NetworkError:
++        error = MF_MSE_ERROR_NETWORK;
++        break;
++    case EndOfStreamStatus::DecodeError:
++        error = MF_MSE_ERROR_DECODE;
++        break;
++    }
++    m_mediaSource->SetEndOfStream(error);
++}
++
++void MediaSourcePrivateMediaEngine::unmarkEndOfStream()
++{
++    // Media Foundation reopens the source by itself on the next append.
++    MediaSourcePrivate::unmarkEndOfStream();
++}
++
++#if !RELEASE_LOG_DISABLED
++uint64_t MediaSourcePrivateMediaEngine::nextSourceBufferLogIdentifier()
++{
++    return LoggerHelper::childLogIdentifier(m_logIdentifier, ++m_nextSourceBufferID);
++}
++#endif
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
+diff --git a/Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.h b/Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.h
+new file mode 100644
+index 00000000..27175344
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.h
+@@ -0,0 +1,93 @@
++/*
++ * Copyright (C) 2026 Orion for Windows contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++
++#include "COMPtr.h"
++#include "MediaSourcePrivate.h"
++
++#include <mfmediaengine.h>
++#include <wtf/WeakPtr.h>
++
++namespace WebCore {
++
++class MediaPlayerPrivateMediaEngine;
++
++// The MediaSource of a <video> played by MediaPlayerPrivateMediaEngine:
++// a thin layer over the Media Foundation MSE object (IMFMediaSourceExtension)
++// that the player attached to its Media Engine. Everything runs on the main
++// thread (MSE in workers is not enabled on Windows).
++class MediaSourcePrivateMediaEngine final : public MediaSourcePrivate {
++public:
++    static Ref<MediaSourcePrivateMediaEngine> create(MediaSourcePrivateClient&, MediaPlayerPrivateMediaEngine&, IMFMediaSourceExtension*);
++    ~MediaSourcePrivateMediaEngine();
++
++    constexpr MediaPlatformType platformType() const final { return MediaPlatformType::MediaFoundation; }
++
++    RefPtr<MediaPlayerPrivateInterface> player() const final;
++    void setPlayer(MediaPlayerPrivateInterface*) final;
++    // When the player shuts its Media Engine down.
++    void detachPlayer();
++
++    AddStatus addSourceBuffer(const ContentType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) final;
++    void removeSourceBuffer(SourceBufferPrivate&) final;
++    void notifyActiveSourceBuffersChanged() final;
++
++    void durationChanged(const MediaTime&) final;
++    void markEndOfStream(EndOfStreamStatus) final;
++    void unmarkEndOfStream() final;
++
++    IMFMediaSourceExtension* platformMediaSource() const { return m_mediaSource.get(); }
++    TrackID nextTrackID() { return ++m_lastTrackID; }
++
++#if !RELEASE_LOG_DISABLED
++    const Logger& logger() const { return m_logger.get(); }
++    uint64_t nextSourceBufferLogIdentifier();
++#endif
++
++private:
++    MediaSourcePrivateMediaEngine(MediaSourcePrivateClient&, MediaPlayerPrivateMediaEngine&, IMFMediaSourceExtension*);
++
++    RefPtr<MediaPlayerPrivateMediaEngine> platformPlayer() const;
++
++    WeakPtr<MediaPlayerPrivateMediaEngine> m_player;
++    COMPtr<IMFMediaSourceExtension> m_mediaSource;
++    TrackID m_lastTrackID { 0 };
++#if !RELEASE_LOG_DISABLED
++    const Ref<const Logger> m_logger;
++    const uint64_t m_logIdentifier;
++    uint64_t m_nextSourceBufferID { 0 };
++#endif
++};
++
++} // namespace WebCore
++
++SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::MediaSourcePrivateMediaEngine)
++static bool isType(const WebCore::MediaSourcePrivate& mediaSource) { return mediaSource.platformType() == WebCore::MediaPlatformType::MediaFoundation; }
++SPECIALIZE_TYPE_TRAITS_END()
++
++#endif // ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
+diff --git a/Source/WebCore/platform/graphics/win/PlatformMediaEngineConfigurationFactoryMediaEngine.h b/Source/WebCore/platform/graphics/win/PlatformMediaEngineConfigurationFactoryMediaEngine.h
+new file mode 100644
+index 00000000..b9009428
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/PlatformMediaEngineConfigurationFactoryMediaEngine.h
+@@ -0,0 +1,44 @@
++/*
++ * Copyright (C) 2026 Orion for Windows contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++
++#include <wtf/Function.h>
++
++namespace WebCore {
++
++struct PlatformMediaCapabilitiesDecodingInfo;
++struct PlatformMediaDecodingConfiguration;
++
++// Media Capabilities (navigator.mediaCapabilities.decodingInfo) for the
++// Media Foundation players: a configuration is supported, smooth and power
++// efficient when one of them plays its types.
++void createMediaPlayerDecodingConfigurationMediaEngine(PlatformMediaDecodingConfiguration&&, Function<void(PlatformMediaCapabilitiesDecodingInfo&&)>&&);
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
+diff --git a/Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.cpp b/Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.cpp
+new file mode 100644
+index 00000000..30ab24be
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.cpp
+@@ -0,0 +1,435 @@
++/*
++ * Copyright (C) 2026 Orion for Windows contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "SourceBufferPrivateMediaEngine.h"
++
++#if ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++
++#include "AudioTrackPrivate.h"
++#include "Logging.h"
++#include "MediaDescription.h"
++#include "MediaPlayerPrivateMediaEngine.h"
++#include "MediaSourcePrivateMediaEngine.h"
++#include "SharedBuffer.h"
++#include "VideoTrackPrivate.h"
++#include <cmath>
++#include <limits>
++#include <mferror.h>
++#include <wtf/MainThread.h>
++#include <wtf/RunLoop.h>
++
++namespace WebCore {
++
++namespace {
++
++// The tracks of a source buffer, as far as WebCore needs to know them: the
++// Media Foundation source buffer parses the media and plays every track.
++class MediaEngineMediaDescription final : public MediaDescription {
++public:
++    enum class Kind : uint8_t { Audio, Video };
++
++    static Ref<MediaEngineMediaDescription> create(String&& codec, Kind kind)
++    {
++        return adoptRef(*new MediaEngineMediaDescription(WTF::move(codec), kind));
++    }
++
++    bool isVideo() const final { return m_kind == Kind::Video; }
++    bool isAudio() const final { return m_kind == Kind::Audio; }
++    bool isText() const final { return false; }
++
++private:
++    MediaEngineMediaDescription(String&& codec, Kind kind)
++        : MediaDescription(WTF::move(codec))
++        , m_kind(kind)
++    {
++    }
++
++    Kind m_kind;
++};
++
++class AudioTrackPrivateMediaEngine final : public AudioTrackPrivate {
++public:
++    static Ref<AudioTrackPrivateMediaEngine> create(TrackID id) { return adoptRef(*new AudioTrackPrivateMediaEngine(id)); }
++
++    TrackID id() const final { return m_id; }
++    Kind kind() const final { return Kind::Main; }
++
++private:
++    explicit AudioTrackPrivateMediaEngine(TrackID id)
++        : m_id(id)
++    {
++    }
++
++    TrackID m_id;
++};
++
++class VideoTrackPrivateMediaEngine final : public VideoTrackPrivate {
++public:
++    static Ref<VideoTrackPrivateMediaEngine> create(TrackID id) { return adoptRef(*new VideoTrackPrivateMediaEngine(id)); }
++
++    TrackID id() const final { return m_id; }
++    Kind kind() const final { return Kind::Main; }
++
++private:
++    explicit VideoTrackPrivateMediaEngine(TrackID id)
++        : m_id(id)
++    {
++    }
++
++    TrackID m_id;
++};
++
++// Which kinds of tracks a source buffer of this type carries, and their
++// codecs, from the MIME type it was created with.
++struct TrackKinds {
++    String audioCodec;
++    String videoCodec;
++};
++
++static TrackKinds trackKindsForType(const ContentType& type)
++{
++    struct CodecPrefix {
++        ASCIILiteral prefix;
++        ASCIILiteral codec;
++    };
++    static constexpr CodecPrefix audioCodecs[] = {
++        { "mp4a"_s, "mp4a"_s }, { "opus"_s, "opus"_s }, { "vorbis"_s, "vorbis"_s }, { "flac"_s, "flac"_s },
++        { "ac-3"_s, "ac-3"_s }, { "ec-3"_s, "ec-3"_s }, { "mp3"_s, "mp3"_s }, { "alac"_s, "alac"_s },
++    };
++    static constexpr CodecPrefix videoCodecs[] = {
++        { "avc1"_s, "avc1"_s }, { "avc3"_s, "avc3"_s }, { "hvc1"_s, "hvc1"_s }, { "hev1"_s, "hev1"_s },
++        { "vp8"_s, "vp08"_s }, { "vp9"_s, "vp09"_s }, { "vp09"_s, "vp09"_s }, { "av01"_s, "av01"_s },
++        { "dvh1"_s, "dvh1"_s }, { "dvhe"_s, "dvhe"_s },
++    };
++
++    TrackKinds kinds;
++    for (auto& codec : type.codecs()) {
++        String lowercase = codec.convertToASCIILowercase();
++        for (auto& entry : audioCodecs) {
++            if (kinds.audioCodec.isNull() && lowercase.startsWith(entry.prefix))
++                kinds.audioCodec = String { entry.codec };
++        }
++        for (auto& entry : videoCodecs) {
++            if (kinds.videoCodec.isNull() && lowercase.startsWith(entry.prefix))
++                kinds.videoCodec = String { entry.codec };
++        }
++    }
++    if (kinds.audioCodec.isNull() && kinds.videoCodec.isNull()) {
++        if (type.containerType().startsWithIgnoringASCIICase("audio/"_s))
++            kinds.audioCodec = "mp4a"_s;
++        else
++            kinds.videoCodec = "avc1"_s;
++    }
++    return kinds;
++}
++
++} // namespace
++
++// Receives the Media Foundation source buffer's events on its threads and
++// hands them to the SourceBufferPrivate on the main thread, in order.
++class SourceBufferPrivateMediaEngine::Notify final : public IMFSourceBufferNotify {
++public:
++    void setOwner(SourceBufferPrivateMediaEngine& owner) { m_owner = owner; }
++    void detach() { m_owner = nullptr; }
++
++    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) final
++    {
++        if (!object)
++            return E_POINTER;
++        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFSourceBufferNotify)) {
++            *object = static_cast<IMFSourceBufferNotify*>(this);
++            AddRef();
++            return S_OK;
++        }
++        *object = nullptr;
++        return E_NOINTERFACE;
++    }
++
++    ULONG STDMETHODCALLTYPE AddRef() final { return InterlockedIncrement(&m_refCount); }
++
++    ULONG STDMETHODCALLTYPE Release() final
++    {
++        ULONG refCount = InterlockedDecrement(&m_refCount);
++        if (!refCount)
++            delete this;
++        return refCount;
++    }
++
++    void STDMETHODCALLTYPE OnUpdateStart() final { post([](auto& owner) { owner.updateStarted(); }); }
++    void STDMETHODCALLTYPE OnAbort() final { post([](auto& owner) { owner.aborted(); }); }
++    void STDMETHODCALLTYPE OnError(HRESULT error) final { post([error](auto& owner) { owner.errorOccurred(error); }); }
++    void STDMETHODCALLTYPE OnUpdate() final { }
++    void STDMETHODCALLTYPE OnUpdateEnd() final { post([](auto& owner) { owner.updateEnded(); }); }
++
++private:
++    template<typename Function> void post(Function&& function)
++    {
++        callOnMainThread([protectedThis = COMPtr<Notify>(this), function = std::forward<Function>(function)] {
++            if (RefPtr owner = protectedThis->m_owner.get())
++                function(*owner);
++        });
++    }
++
++    ULONG m_refCount { 1 };
++    ThreadSafeWeakPtr<SourceBufferPrivateMediaEngine> m_owner; // Main thread only.
++};
++
++RefPtr<SourceBufferPrivateMediaEngine> SourceBufferPrivateMediaEngine::create(MediaSourcePrivateMediaEngine& parent, const ContentType& type, const String& platformType, HRESULT& result)
++{
++    IMFMediaSourceExtension* mediaSource = parent.platformMediaSource();
++    if (!mediaSource) {
++        result = E_UNEXPECTED;
++        return nullptr;
++    }
++
++    COMPtr<Notify> notify = adoptCOM(new Notify);
++    Vector<wchar_t> wideType = platformType.wideCharacters();
++    BSTR typeString = SysAllocString(wideType.span().data());
++    COMPtr<IMFSourceBuffer> buffer;
++    result = mediaSource->AddSourceBuffer(typeString, notify.get(), &buffer);
++    SysFreeString(typeString);
++    mediaEngineLog("addSourceBuffer %ls: 0x%08lx", wideType.span().data(), static_cast<unsigned long>(result));
++    if (FAILED(result) || !buffer)
++        return nullptr;
++
++    Ref sourceBuffer = adoptRef(*new SourceBufferPrivateMediaEngine(parent, type, WTF::move(buffer), WTF::move(notify)));
++    sourceBuffer->m_notify->setOwner(sourceBuffer.get());
++    return sourceBuffer;
++}
++
++SourceBufferPrivateMediaEngine::SourceBufferPrivateMediaEngine(MediaSourcePrivateMediaEngine& parent, const ContentType& type, COMPtr<IMFSourceBuffer>&& buffer, COMPtr<Notify>&& notify)
++    : SourceBufferPrivate(parent)
++    , m_buffer(WTF::move(buffer))
++    , m_notify(WTF::move(notify))
++    , m_type(type)
++#if !RELEASE_LOG_DISABLED
++    , m_logger(parent.logger())
++    , m_logIdentifier(parent.nextSourceBufferLogIdentifier())
++#endif
++{
++}
++
++SourceBufferPrivateMediaEngine::~SourceBufferPrivateMediaEngine()
++{
++    if (m_notify)
++        m_notify->detach();
++    if (auto producer = std::exchange(m_pendingOperation, std::nullopt))
++        producer->reject(PlatformMediaError::BufferRemoved);
++}
++
++void SourceBufferPrivateMediaEngine::removedFromMediaSource()
++{
++    SourceBufferPrivate::removedFromMediaSource();
++    if (m_notify)
++        m_notify->detach();
++    if (auto producer = std::exchange(m_pendingOperation, std::nullopt))
++        producer->reject(PlatformMediaError::BufferRemoved);
++}
++
++Vector<PlatformTimeRanges> SourceBufferPrivateMediaEngine::trackBuffersRanges() const
++{
++    PlatformTimeRanges ranges;
++    COMPtr<IMFMediaTimeRange> timeRanges;
++    if (m_buffer && SUCCEEDED(m_buffer->GetBuffered(&timeRanges)) && timeRanges) {
++        DWORD count = timeRanges->GetLength();
++        for (DWORD i = 0; i < count; ++i) {
++            double start = 0;
++            double end = 0;
++            if (FAILED(timeRanges->GetStart(i, &start)) || FAILED(timeRanges->GetEnd(i, &end)))
++                continue;
++            if (std::isfinite(start) && std::isfinite(end) && end > start)
++                ranges.add(MediaTime::createWithDouble(start), MediaTime::createWithDouble(end));
++        }
++    }
++    Vector<PlatformTimeRanges> result;
++    result.append(WTF::move(ranges));
++    return result;
++}
++
++Ref<MediaPromise> SourceBufferPrivateMediaEngine::appendInternal(Ref<SharedBuffer>&& data)
++{
++    if (!m_buffer)
++        return MediaPromise::createAndReject(PlatformMediaError::BufferRemoved);
++    if (m_pendingOperation)
++        return MediaPromise::createAndReject(PlatformMediaError::InvalidState);
++
++    // Bring the platform buffer in line with the SourceBuffer's timestamp
++    // offset and append window, which WebCore keeps.
++    double offset = timestampOffset().toDouble();
++    if (std::isfinite(offset) && m_buffer->GetTimeStampOffset() != offset)
++        m_buffer->SetTimeStampOffset(offset);
++    auto [windowStart, windowEnd] = appendWindow();
++    double start = windowStart.toDouble();
++    double end = windowEnd.isPositiveInfinite() ? std::numeric_limits<double>::infinity() : windowEnd.toDouble();
++    if (std::isfinite(start) && m_buffer->GetAppendWindowStart() != start)
++        m_buffer->SetAppendWindowStart(start);
++    if (!std::isnan(end) && m_buffer->GetAppendWindowEnd() != end)
++        m_buffer->SetAppendWindowEnd(end);
++
++    auto bytes = data->span();
++    m_pendingOperation.emplace();
++    m_operationFailed = false;
++    m_isAppend = true;
++    Ref<MediaPromise> promise = *m_pendingOperation;
++
++    HRESULT hr = m_buffer->Append(bytes.data(), static_cast<DWORD>(bytes.size()));
++    if (FAILED(hr)) {
++        mediaEngineLog("append of %zu bytes failed (0x%08lx)", bytes.size(), static_cast<unsigned long>(hr));
++        if (auto producer = std::exchange(m_pendingOperation, std::nullopt))
++            producer->reject(hr == E_OUTOFMEMORY || hr == MF_E_BUFFERTOOSMALL ? PlatformMediaError::MemoryError : PlatformMediaError::AppendError);
++    }
++    return promise;
++}
++
++Ref<MediaPromise> SourceBufferPrivateMediaEngine::removeCodedFrames(const MediaTime& start, const MediaTime& end, const MediaTime&)
++{
++    if (!m_buffer || start >= end)
++        return updateBuffered();
++    if (m_pendingOperation)
++        return MediaPromise::createAndReject(PlatformMediaError::InvalidState);
++
++    m_pendingOperation.emplace();
++    m_operationFailed = false;
++    m_isAppend = false;
++    Ref<MediaPromise> removal = *m_pendingOperation;
++
++    double endSeconds = end.isPositiveInfinite() ? std::numeric_limits<double>::infinity() : end.toDouble();
++    HRESULT hr = m_buffer->Remove(start.toDouble(), endSeconds);
++    if (FAILED(hr)) {
++        mediaEngineLog("remove %.3f-%.3f failed (0x%08lx)", start.toDouble(), endSeconds, static_cast<unsigned long>(hr));
++        if (auto producer = std::exchange(m_pendingOperation, std::nullopt))
++            producer->reject(PlatformMediaError::AppendError);
++    }
++
++    return removal->whenSettled(m_dispatcher, [weakThis = ThreadSafeWeakPtr { *this }](auto&& result) -> Ref<MediaPromise> {
++        RefPtr protectedThis = weakThis.get();
++        if (!protectedThis)
++            return MediaPromise::createAndReject(PlatformMediaError::BufferRemoved);
++        if (!result)
++            return MediaPromise::createAndReject(result.error());
++        return protectedThis->updateBuffered();
++    });
++}
++
++void SourceBufferPrivateMediaEngine::resetParserStateInternal()
++{
++    // Media Foundation's abort() both cancels a running append and resets
++    // its segment parser, as the MSE abort() algorithm does.
++    if (m_buffer)
++        m_buffer->Abort();
++}
++
++void SourceBufferPrivateMediaEngine::updateStarted()
++{
++}
++
++void SourceBufferPrivateMediaEngine::errorOccurred(HRESULT error)
++{
++    mediaEngineLog("source buffer error 0x%08lx", static_cast<unsigned long>(error));
++    m_operationFailed = true;
++}
++
++void SourceBufferPrivateMediaEngine::aborted()
++{
++    // updateEnded() follows; the SourceBufferPrivate already disregards the
++    // outcome of an operation it aborted.
++}
++
++void SourceBufferPrivateMediaEngine::updateEnded()
++{
++    if (!m_pendingOperation)
++        return;
++
++    if (m_isAppend && !m_operationFailed) {
++        if (!m_sentInitializationSegment)
++            sendInitializationSegment();
++
++        // Coded frame processing, step 5: media beyond the duration
++        // extends it.
++        auto ranges = trackBuffersRanges();
++        if (!ranges.isEmpty() && ranges[0].length()) {
++            MediaTime end = ranges[0].maximumBufferedTime();
++            MediaTime duration = mediaSourceDuration();
++            if (end.isValid() && (duration.isInvalid() || end > duration)) {
++                if (RefPtr client = this->client())
++                    client->sourceBufferPrivateDurationChanged(end);
++            }
++        }
++    }
++
++    finishOperation();
++}
++
++void SourceBufferPrivateMediaEngine::finishOperation()
++{
++    auto producer = std::exchange(m_pendingOperation, std::nullopt);
++    if (!producer)
++        return;
++    if (m_operationFailed)
++        producer->reject(m_isAppend ? PlatformMediaError::ParsingError : PlatformMediaError::AppendError);
++    else
++        producer->resolve();
++}
++
++void SourceBufferPrivateMediaEngine::sendInitializationSegment()
++{
++    m_sentInitializationSegment = true;
++
++    RefPtr parent = dynamicDowncast<MediaSourcePrivateMediaEngine>(m_mediaSource.get());
++    if (!parent)
++        return;
++
++    InitializationSegment segment;
++    double duration = parent->platformMediaSource() ? parent->platformMediaSource()->GetDuration() : 0;
++    segment.duration = std::isfinite(duration) && duration > 0 ? MediaTime::createWithDouble(duration) : MediaTime::invalidTime();
++
++    auto kinds = trackKindsForType(m_type);
++    if (!kinds.videoCodec.isNull()) {
++        InitializationSegment::VideoTrackInformation video;
++        video.description = MediaEngineMediaDescription::create(kinds.videoCodec.isolatedCopy(), MediaEngineMediaDescription::Kind::Video);
++        video.track = VideoTrackPrivateMediaEngine::create(parent->nextTrackID());
++        segment.videoTracks.append(WTF::move(video));
++    }
++    if (!kinds.audioCodec.isNull()) {
++        InitializationSegment::AudioTrackInformation audio;
++        audio.description = MediaEngineMediaDescription::create(kinds.audioCodec.isolatedCopy(), MediaEngineMediaDescription::Kind::Audio);
++        audio.track = AudioTrackPrivateMediaEngine::create(parent->nextTrackID());
++        segment.audioTracks.append(WTF::move(audio));
++    }
++    mediaEngineLog("initialization segment: duration %.3f, %zu video and %zu audio track(s)", duration, segment.videoTracks.size(), segment.audioTracks.size());
++    didReceiveInitializationSegment(WTF::move(segment));
++}
++
++#if !RELEASE_LOG_DISABLED
++WTFLogChannel& SourceBufferPrivateMediaEngine::logChannel() const
++{
++    return LogMediaSource;
++}
++#endif
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
+diff --git a/Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.h b/Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.h
+new file mode 100644
+index 00000000..28b890fb
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.h
+@@ -0,0 +1,105 @@
++/*
++ * Copyright (C) 2026 Orion for Windows contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++
++#include "COMPtr.h"
++#include "ContentType.h"
++#include "SourceBufferPrivate.h"
++
++#include <mfmediaengine.h>
++
++namespace WebCore {
++
++class MediaSourcePrivateMediaEngine;
++
++// A SourceBuffer whose media goes, as appended, into a source buffer of the
++// Windows Media Foundation MSE implementation (the one EdgeHTML used),
++// which parses, buffers and decodes it and plays it in the Media Engine.
++// WebCore's own track buffers stay empty: buffered ranges, removal and
++// parser resets come from and go to the Media Foundation source buffer.
++class SourceBufferPrivateMediaEngine final : public SourceBufferPrivate {
++public:
++    // Adds a source buffer of the given Media Foundation type to the MSE
++    // object; returns null and the failure in result if it cannot.
++    static RefPtr<SourceBufferPrivateMediaEngine> create(MediaSourcePrivateMediaEngine&, const ContentType&, const String& platformType, HRESULT& result);
++    ~SourceBufferPrivateMediaEngine();
++
++    constexpr MediaPlatformType platformType() const final { return MediaPlatformType::MediaFoundation; }
++
++    Vector<PlatformTimeRanges> trackBuffersRanges() const final;
++    Ref<MediaPromise> removeCodedFrames(const MediaTime& start, const MediaTime& end, const MediaTime& currentMediaTime) final;
++    void removedFromMediaSource() final;
++
++    IMFSourceBuffer* platformBuffer() const { return m_buffer.get(); }
++
++    // Main thread; forwarded from the Media Foundation notifications.
++    void updateStarted();
++    void updateEnded();
++    void errorOccurred(HRESULT);
++    void aborted();
++
++#if !RELEASE_LOG_DISABLED
++    const Logger& logger() const final { return m_logger.get(); }
++    ASCIILiteral logClassName() const final { return "SourceBufferPrivateMediaEngine"_s; }
++    uint64_t logIdentifier() const final { return m_logIdentifier; }
++    WTFLogChannel& logChannel() const final;
++    const Logger& sourceBufferLogger() const final { return m_logger.get(); }
++    uint64_t sourceBufferLogIdentifier() final { return logIdentifier(); }
++#endif
++
++private:
++    class Notify;
++
++    SourceBufferPrivateMediaEngine(MediaSourcePrivateMediaEngine&, const ContentType&, COMPtr<IMFSourceBuffer>&&, COMPtr<Notify>&&);
++
++    Ref<MediaPromise> appendInternal(Ref<SharedBuffer>&&) final;
++    void resetParserStateInternal() final;
++
++    void sendInitializationSegment();
++    void finishOperation();
++
++    COMPtr<IMFSourceBuffer> m_buffer;
++    COMPtr<Notify> m_notify;
++    ContentType m_type;
++    std::optional<MediaPromise::Producer> m_pendingOperation;
++    bool m_operationFailed { false };
++    bool m_isAppend { false };
++    bool m_sentInitializationSegment { false };
++#if !RELEASE_LOG_DISABLED
++    const Ref<const Logger> m_logger;
++    const uint64_t m_logIdentifier;
++#endif
++};
++
++} // namespace WebCore
++
++SPECIALIZE_TYPE_TRAITS_BEGIN(WebCore::SourceBufferPrivateMediaEngine)
++static bool isType(const WebCore::SourceBufferPrivate& sourceBuffer) { return sourceBuffer.platformType() == WebCore::MediaPlatformType::MediaFoundation; }
++SPECIALIZE_TYPE_TRAITS_END()
++
++#endif // ENABLE(MEDIA_SOURCE) && USE(MEDIA_FOUNDATION) && USE(SKIA)
+diff --git a/Source/WebCore/platform/mediacapabilities/PlatformMediaEngineConfigurationFactory.cpp b/Source/WebCore/platform/mediacapabilities/PlatformMediaEngineConfigurationFactory.cpp
+index e0903aff..f335eed5 100644
+--- a/Source/WebCore/platform/mediacapabilities/PlatformMediaEngineConfigurationFactory.cpp
++++ b/Source/WebCore/platform/mediacapabilities/PlatformMediaEngineConfigurationFactory.cpp
+@@ -46,6 +46,10 @@
+ #include "PlatformMediaEngineConfigurationFactoryGStreamer.h"
+ #endif
+ 
++#if ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++#include "PlatformMediaEngineConfigurationFactoryMediaEngine.h"
++#endif
++
+ namespace WebCore {
+ 
+ NODELETE static bool& mockEnabled()
+@@ -63,6 +67,9 @@ static MediaEngineFactoryVector defaultFactories()
+ #endif
+ #if USE(GSTREAMER)
+     factories.append({ &createMediaPlayerDecodingConfigurationGStreamer, &createMediaPlayerEncodingConfigurationGStreamer });
++#endif
++#if ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
++    factories.append({ &createMediaPlayerDecodingConfigurationMediaEngine, nullptr });
+ #endif
+     return factories;
+ }

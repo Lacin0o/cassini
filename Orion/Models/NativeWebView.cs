@@ -138,18 +138,22 @@ namespace Orion
 
         // Prevent GC of the delegates passed to native code
 
-        public NativeWebView(Win32.HWND parentHwnd, long profileId, string? initialUrl = null)
+        /// <param name="isPrivate">The view joins the engine's in-memory
+        /// private session and runs without extensions.</param>
+        public NativeWebView(Win32.HWND parentHwnd, long profileId, string? initialUrl = null, bool isPrivate = false)
         {
             Callbacks = BuildCallbacks();
 
-            LogDebug($"NativeWebView: Creating with parent HWND = {parentHwnd}");
+            LogDebug($"NativeWebView: Creating with parent HWND = {parentHwnd}, private = {isPrivate}");
             Hwnd = string.IsNullOrEmpty(initialUrl)
-                ? OrionBackend.CreateOrionWindow(parentHwnd, Callbacks, profileId)
-                : OrionBackend.CreateOrionWindowWithUrl(parentHwnd, Callbacks, profileId, initialUrl);
+                ? OrionBackend.CreateOrionWindow(parentHwnd, Callbacks, profileId, isPrivate)
+                : OrionBackend.CreateOrionWindowWithUrl(parentHwnd, Callbacks, profileId, initialUrl, isPrivate);
             LogDebug($"NativeWebView: Created HWND = {Hwnd}");
             if (Hwnd == Win32.HWND.Zero)
                 throw new InvalidOperationException("Failed to create native browser window.");
-            OrionBackend.ConfigureWebViewExtensions(Hwnd, profileId);
+            // Extensions stay out of private windows (as in Chrome and Orion).
+            if (!isPrivate)
+                OrionBackend.ConfigureWebViewExtensions(Hwnd, profileId);
         }
 
         /// <summary>

@@ -66,7 +66,7 @@ namespace Orion
         internal static long CreateProfileLike(long sourceProfileId)
         {
             string engine = OrionBackend.GetProfiles()
-                .FirstOrDefault(p => p.Id == sourceProfileId)?.Engine ?? "webkit";
+                .FirstOrDefault(p => p.Id == sourceProfileId)?.Engine ?? "blink";
             return OrionBackend.CreateProfile("New Profile", PickUnusedProfileIcon(), engine);
         }
 
@@ -320,7 +320,7 @@ namespace Orion
 
             string engineName = engine == "blink" ? "Blink (Chromium)" : "WebKit";
             string message =
-                "Data stored by Orion — history, bookmarks, tabs, passwords, and settings — "
+                "Data stored by Cassini — history, bookmarks, tabs, passwords, and settings — "
                 + "is shared between engines and carries over.\n\n"
                 + "Website data (cookies, logins, caches) is engine-specific and does not "
                 + "carry over, so websites will ask you to sign in again. Extensions are "
@@ -358,7 +358,7 @@ namespace Orion
             string message = "This permanently deletes the profile and its browsing data — history, "
                 + "bookmarks, tabs, passwords, settings, and extensions. This cannot be undone.";
             if (isOwn)
-                message += "\n\nThis profile's windows will close, and Orion will switch to the default profile.";
+                message += "\n\nThis profile's windows will close, and Cassini will switch to the default profile.";
             else if (SingleInstance.IsRunning(profile.Id))
                 message += "\n\nThe profile's open windows will be closed.";
             bool confirmed = await PopupDialog.ShowConfirmAsync(this,

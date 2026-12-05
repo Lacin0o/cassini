@@ -69,6 +69,7 @@ namespace Orion
             Shortcuts["CloseTab"] = new() { Key = VirtualKey.W, Modifiers = VirtualKeyModifiers.Control, DisplayName = "Close Tab", IsReserved = true, Action = () => { BrowserTab? tab = ViewModel.ActiveTab; if (tab != null) CloseTab(tab); } };
             Shortcuts["AddBookmark"] = new() { Key = VirtualKey.D, Modifiers = VirtualKeyModifiers.Control, DisplayName = "Add Bookmark", Action = () => _ = ShowAddBookmarkDialog() };
             Shortcuts["NewWindow"] = new() { Key = VirtualKey.N, Modifiers = VirtualKeyModifiers.Control, DisplayName = "New Window", IsReserved = true, Action = () => MainWindow.OpenForProfile(ViewModel.ActiveProfile) };
+            Shortcuts["NewPrivateWindow"] = new() { Key = VirtualKey.N, Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, DisplayName = "New Private Window", IsReserved = true, Action = () => MainWindow.OpenPrivate(ViewModel.ActiveProfile) };
             Shortcuts["ShowHistory"] = new() { Key = VirtualKey.Y, Modifiers = VirtualKeyModifiers.Control, DisplayName = "Show History", Action = () => LibraryWindow.ShowHistory(profileId: ViewModel.ActiveProfileId) };
             Shortcuts["Settings"] = new() { Key = VK_OEM_COMMA, Modifiers = VirtualKeyModifiers.Control, DisplayName = "Settings", KeyName = ",", Action = () => OpenSettingsTab() };
             Shortcuts["SavePage"] = new() { Key = VirtualKey.S, Modifiers = VirtualKeyModifiers.Control, DisplayName = "Save Page", Action = () => _ = ShowSavePageDialog() };
@@ -137,7 +138,7 @@ namespace Orion
                 Action = () => _ = ViewModel.UndoCloseTab(),
             };
 
-            Shortcuts["Exit"] = new() { Key = VirtualKey.Q, Modifiers = VirtualKeyModifiers.Control, DisplayName = "Quit Orion", IsReserved = true, Action = () => DispatcherQueue.TryEnqueue(() => RequestExitAll(quitAllProfiles: true)) };
+            Shortcuts["Exit"] = new() { Key = VirtualKey.Q, Modifiers = VirtualKeyModifiers.Control, DisplayName = "Quit Cassini", IsReserved = true, Action = () => DispatcherQueue.TryEnqueue(() => RequestExitAll(quitAllProfiles: true)) };
 
             Shortcuts["ToggleFullscreen"] = new() { Key = VirtualKey.F11, Modifiers = VirtualKeyModifiers.None, DisplayName = "Toggle Full Screen", IsReserved = true, Action = ToggleFullscreen };
 

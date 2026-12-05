@@ -77,7 +77,7 @@ namespace Orion
                 tab.Title = title;
                 if (!string.IsNullOrEmpty(tab.Url) && !string.IsNullOrEmpty(title))
                 {
-                    if (!_historyDisabled)
+                    if (!_historyDisabled && !ViewModel.IsPrivate)
                         OrionBackend.AddHistoryEntry(ViewModel.ActiveProfileId, tab.Url, title);
                     if (tab.Id != 0)
                         OrionBackend.UpdateTabName(tab.Id, title);
@@ -178,7 +178,7 @@ namespace Orion
         private NativeWebView CreateNativeWebView(BrowserTab tab)
         {
             Win32.HWND parentHwnd = WinRT.Interop.WindowNative.GetWindowHandle(ParentWindow);
-            var webView = new NativeWebView(parentHwnd, ViewModel.ActiveProfileId);
+            var webView = new NativeWebView(parentHwnd, ViewModel.ActiveProfileId, isPrivate: ViewModel.IsPrivate);
             WireWebViewEvents(webView, tab);
             return webView;
         }

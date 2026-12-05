@@ -13,6 +13,7 @@
 #include "include/cef_parser.h"
 #include "include/cef_values.h"
 #include "include/cef_request_context.h"
+#include "include/cef_request_context_handler.h"
 #include "include/cef_devtools_message_observer.h"
 #include "include/base/cef_logging.h"
 #include "include/base/cef_callback.h"
@@ -23,9 +24,12 @@
 #include "include/cef_permission_handler.h"
 #include "include/cef_jsdialog_handler.h"
 
+#include "adblock.h"
 #include "download_bridge.h"
 #include "window/orion_webview_tabview_widgets/scripts/autofill_scripts.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <memory>
 #include <shlobj.h>
 
@@ -117,6 +121,13 @@ public:
         // UI cannot render in our embedding — challenges died with
         // ERR_INVALID_AUTH_CREDENTIALS before ever reaching the client API.
         command_line->AppendSwitch("disable-chrome-login-prompt");
+
+        // No Google component updater. Otherwise CEF contacts
+        // update.googleapis.com in the background (sending the OS, CPU,
+        // memory and language) to fetch and update the Widevine CDM.
+        // Without Widevine, DRM-protected media (Netflix, Spotify web, ...)
+        // does not play; an opt-in setting for it is still to do.
+        command_line->AppendSwitch("disable-component-update");
 
         // Disable CEF's own DirectComposition — it conflicts with WinUI's
         // DirectComposition layer when the browser HWND has WS_EX_LAYERED.
@@ -238,6 +249,12 @@ struct BrowserEntry
     CefRefPtr<CefRegistration> devToolsRegistration;
     int nextDevToolsMsgId = 1;
     int pendingSnapshotMsgId = 0;  // 0 = no snapshot in flight
+    // uBlock Origin scriptlets registered with
+    // Page.addScriptToEvaluateOnNewDocument (registerScriptlets).
+    std::vector<int> scriptletMsgIds;  // adds awaiting their identifier
+    int latestScriptletMsgId = 0;      // the add for the current navigation
+    std::string scriptletScriptId;     // its identifier, once known
+    bool pageDomainEnabled = false;
     int64_t profileId = 0;
     bool isElementFullscreen = false;
     bool closeInitiated = false;   // close came from our code, not the page
@@ -289,6 +306,13 @@ public:
                                 const void* result,
                                 size_t result_size) override
     {
+        auto& scriptletIds = m_entry->scriptletMsgIds;
+        if (auto it = std::find(scriptletIds.begin(), scriptletIds.end(), message_id); it != scriptletIds.end()) {
+            scriptletIds.erase(it);
+            handleScriptletsRegistered(message_id, success, result, result_size);
+            return;
+        }
+
         if (m_entry->pendingSnapshotMsgId != 0 &&
             message_id == m_entry->pendingSnapshotMsgId) {
             m_entry->pendingSnapshotMsgId = 0;
@@ -335,6 +359,27 @@ public:
     }
 
 private:
+    // Page.addScriptToEvaluateOnNewDocument result: keep the identifier of
+    // the current navigation's script; one from an earlier navigation, whose
+    // result arrived late, is removed right away.
+    void handleScriptletsRegistered(int messageId, bool success, const void* result, size_t resultSize)
+    {
+        if (!success || !result || resultSize == 0)
+            return;
+        auto parsed = CefParseJSON(result, resultSize, JSON_PARSER_RFC);
+        auto dict = parsed ? parsed->GetDictionary() : nullptr;
+        if (!dict || !dict->HasKey("identifier"))
+            return;
+        std::string identifier = dict->GetString("identifier");
+        if (messageId == m_entry->latestScriptletMsgId) {
+            m_entry->scriptletScriptId = identifier;
+        } else if (m_entry->browser) {
+            auto params = CefDictionaryValue::Create();
+            params->SetString("identifier", identifier);
+            m_entry->browser->GetHost()->ExecuteDevToolsMethod(0, "Page.removeScriptToEvaluateOnNewDocument", params);
+        }
+    }
+
     void handleSnapshotResult(bool success, const void* result, size_t result_size)
     {
         if (!m_entry->callbacks.snapshotTaken)
@@ -380,6 +425,28 @@ static bool g_javascript_enabled = true;
 // (the app's popup setting owns the policy), 1 = enabled.
 static int g_native_popup_blocking = -1;
 static void applyEnginePreferences();
+static void applyEnginePreferencesTo(const CefRefPtr<CefRequestContext>& context);
+
+// The private browsing session: one in-memory ("incognito") request context
+// shared by every private view, created at the first private view and
+// dropped by endPrivateSession. Nothing of it reaches the profile on disk.
+// Popups inherit their opener's context, so they stay private too.
+class PrivateContextHandler : public CefRequestContextHandler
+{
+public:
+    bool ready = false;
+
+    void OnRequestContextInitialized(CefRefPtr<CefRequestContext> context) override
+    {
+        ready = true;
+        applyEnginePreferencesTo(context);
+        orion::log_info("CEF: private session ready");
+    }
+
+    IMPLEMENT_REFCOUNTING(PrivateContextHandler);
+};
+static CefRefPtr<CefRequestContext> g_private_context;
+static CefRefPtr<PrivateContextHandler> g_private_context_handler;
 
 // Process-default user agent (CefSettings.user_agent: User-Agent header and
 // navigator.userAgent for every view). Resolved from the profile's setting
@@ -474,6 +541,28 @@ static void applyUserAgentOverride(BrowserEntry& entry)
 // would contradict it.
 // ---------------------------------------------------------------------------
 
+// adblock-rust's request type for a CEF resource type (adblock.h).
+static const char* adblockRequestType(cef_resource_type_t type)
+{
+    switch (type) {
+    case RT_SUB_FRAME: return "subdocument";
+    case RT_STYLESHEET: return "stylesheet";
+    case RT_SCRIPT:
+    case RT_WORKER:
+    case RT_SHARED_WORKER:
+    case RT_SERVICE_WORKER: return "script";
+    case RT_IMAGE:
+    case RT_FAVICON: return "image";
+    case RT_FONT_RESOURCE: return "font";
+    case RT_OBJECT:
+    case RT_PLUGIN_RESOURCE: return "object";
+    case RT_MEDIA: return "media";
+    case RT_XHR: return "xmlhttprequest";
+    case RT_PING: return "ping";
+    default: return "other";
+    }
+}
+
 class UserAgentRequestHandler : public CefResourceRequestHandler
 {
 public:
@@ -481,9 +570,23 @@ public:
         : m_ua(ua) {}
 
     cef_return_value_t OnBeforeResourceLoad(
-        CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
+        CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
         CefRefPtr<CefRequest> request, CefRefPtr<CefCallback>) override
     {
+        // Ad and tracker blocking (adblock.h); top-level documents are
+        // never blocked.
+        if (request->GetResourceType() != RT_MAIN_FRAME) {
+            std::string sourceUrl = request->GetFirstPartyForCookies().ToString();
+            if (sourceUrl.empty() && frame)
+                sourceUrl = frame->GetURL().ToString();
+            std::string redirectUrl;
+            if (orion::adblock::shouldBlockRequest(request->GetURL().ToString(), sourceUrl,
+                    adblockRequestType(request->GetResourceType()), redirectUrl))
+                return RV_CANCEL;
+            if (!redirectUrl.empty())
+                request->SetURL(redirectUrl);
+        }
+
         CefRequest::HeaderMap headers;
         request->GetHeaderMap(headers);
         for (auto it = headers.begin(); it != headers.end();) {
@@ -554,6 +657,66 @@ static bool forwardUnhandledKey(const BrowserEntry& entry, const CefKeyEvent& ev
         event.modifiers & EVENTFLAG_ALT_DOWN,
         event.modifiers & EVENTFLAG_SHIFT_DOWN);
     return entry.callbacks.unhandledKeyEvent(vkCode, modifiers) != 0;
+}
+
+// Hides ad elements in the frame's document (adblock.h). Called at load
+// start and again at load end; the script runs once per document.
+static void injectAdblockCosmetics(CefRefPtr<CefFrame> frame)
+{
+    if (!frame)
+        return;
+    std::string url = frame->GetURL().ToString();
+    std::string script = orion::adblock::cosmeticScript(url, frame->IsMain(),
+        orion::adblock::GenericReport::ConsoleMessage);
+    if (!script.empty())
+        frame->ExecuteJavaScript(script, url, 0);
+}
+
+// uBlock Origin scriptlets (adblock.h) have to run before the page's own
+// scripts. Before each main-frame navigation the browser's document-start
+// script (Page.addScriptToEvaluateOnNewDocument) is replaced with the
+// scriptlets for the new URL; the script checks the host, so one registered
+// for an earlier navigation never runs on another site.
+static void registerScriptlets(BrowserEntry& entry, const std::string& url)
+{
+    if (!entry.browser)
+        return;
+    CefRefPtr<CefBrowserHost> host = entry.browser->GetHost();
+    if (!entry.scriptletScriptId.empty()) {
+        auto params = CefDictionaryValue::Create();
+        params->SetString("identifier", entry.scriptletScriptId);
+        host->ExecuteDevToolsMethod(0, "Page.removeScriptToEvaluateOnNewDocument", params);
+        entry.scriptletScriptId.clear();
+    }
+    entry.latestScriptletMsgId = 0;
+
+    std::string script = orion::adblock::scriptletScript(url, true, orion::adblock::GenericReport::ConsoleMessage);
+    if (script.empty())
+        return;
+    if (!entry.pageDomainEnabled) {
+        host->ExecuteDevToolsMethod(0, "Page.enable", nullptr);
+        entry.pageDomainEnabled = true;
+    }
+    auto params = CefDictionaryValue::Create();
+    params->SetString("source", script);
+    int msgId = host->ExecuteDevToolsMethod(0, "Page.addScriptToEvaluateOnNewDocument", params);
+    if (msgId != 0) {
+        entry.scriptletMsgIds.push_back(msgId);
+        entry.latestScriptletMsgId = msgId;
+    }
+}
+
+// Fallback at load start, for frames the document-start script does not
+// cover (subframes, a navigation before DevTools was ready). The script runs
+// once per document, so it does nothing where the early one already ran.
+static void injectAdblockScriptlets(CefRefPtr<CefFrame> frame)
+{
+    if (!frame)
+        return;
+    std::string url = frame->GetURL().ToString();
+    std::string script = orion::adblock::scriptletScript(url, false, orion::adblock::GenericReport::ConsoleMessage);
+    if (!script.empty())
+        frame->ExecuteJavaScript(script, url, 0);
 }
 
 class OrionCefClient : public CefClient,
@@ -718,6 +881,15 @@ public:
                 m_entry->callbacks.inputFocus(json.c_str());
         } else if (rest == "formSubmit") {
             scrapeCredentialsViaDevTools(browser);
+        } else if (rest.starts_with("adblockGeneric:")) {
+            // Only the main frame reports (adblock.h).
+            std::string script = orion::adblock::genericHideScript(rest.substr(15));
+            if (!script.empty()) {
+                CefRefPtr<CefFrame> frame = browser->GetMainFrame();
+                frame->ExecuteJavaScript(script, frame->GetURL(), 0);
+            }
+        } else if (rest.starts_with("adblockScriptlets:")) {
+            orion::adblock::logMessage("scriptlets ran " + rest.substr(18));
         }
         return true;
     }
@@ -754,6 +926,8 @@ public:
                      CefLoadHandler::TransitionType) override
     {
         if (g_shutting_down) return;
+        injectAdblockScriptlets(frame);
+        injectAdblockCosmetics(frame);
         if (frame->IsMain() && m_entry->callbacks.progressChanged) {
             m_entry->callbacks.progressChanged(0.1);
         }
@@ -763,6 +937,7 @@ public:
                    CefRefPtr<CefFrame> frame, int) override
     {
         if (g_shutting_down) return;
+        injectAdblockCosmetics(frame);
         if (frame->IsMain()) {
             if (m_entry->errorPagePending) {
                 // Only restore opacity for our data: URI page, not
@@ -1052,6 +1227,17 @@ public:
             m_entry->callbacks.webProcessTerminated("CEF Renderer", static_cast<uint32_t>(status), reasonStr);
     }
 
+    bool OnBeforeBrowse(CefRefPtr<CefBrowser> /*browser*/,
+                        CefRefPtr<CefFrame> frame,
+                        CefRefPtr<CefRequest> request,
+                        bool /*user_gesture*/,
+                        bool /*is_redirect*/) override
+    {
+        if (!g_shutting_down && frame && frame->IsMain())
+            registerScriptlets(*m_entry, request->GetURL().ToString());
+        return false;
+    }
+
     CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(
         CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
         CefRefPtr<CefRequest>, bool, bool,
@@ -1319,6 +1505,69 @@ static std::wstring engineModuleDir()
     return moduleDirFromAddress(reinterpret_cast<const void*>(&engineModuleDir));
 }
 
+// Windows display languages, most preferred first ("sk-SK", "en-US").
+static std::vector<std::wstring> windowsUiLanguages()
+{
+    std::vector<std::wstring> languages;
+    ULONG count = 0;
+    ULONG size = 0;
+    if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, nullptr, &size) && size > 1) {
+        std::wstring buffer(size, L'\0');
+        if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, buffer.data(), &size)) {
+            for (const wchar_t* p = buffer.c_str(); *p; p += wcslen(p) + 1)
+                languages.emplace_back(p);
+        }
+    }
+    if (languages.empty())
+        languages.emplace_back(L"en-US");
+    return languages;
+}
+
+// Chromium's locale (the name of a locales\*.pak) for a Windows language:
+// "sk-SK" -> "sk", "pt-BR" -> "pt-BR"; "en-US" if Chromium has none.
+static std::wstring chromiumLocale(const std::wstring& language, const std::wstring& localesDir)
+{
+    std::wstring base = language.substr(0, language.find(L'-'));
+    std::vector<std::wstring> candidates { language, base };
+    if (base == L"zh") {
+        bool traditional = language.find(L"Hant") != std::wstring::npos || language.ends_with(L"-TW")
+            || language.ends_with(L"-HK") || language.ends_with(L"-MO");
+        candidates.push_back(traditional ? L"zh-TW" : L"zh-CN");
+    } else if (base == L"no" || base == L"nn") {
+        candidates.push_back(L"nb");
+    }
+    std::error_code ec;
+    for (const auto& candidate : candidates) {
+        if (std::filesystem::exists(std::filesystem::path(localesDir) / (candidate + L".pak"), ec))
+            return candidate;
+    }
+    return L"en-US";
+}
+
+// Accept-Language list for the Windows languages: each language and its base
+// language ("sk-SK,sk"), then "en-US,en" as the fallback Chrome also sends.
+static std::string acceptLanguages(const std::vector<std::wstring>& languages)
+{
+    std::vector<std::string> list;
+    auto add = [&list](const std::wstring& tag) {
+        std::string narrow; // language tags are ASCII
+        for (wchar_t c : tag)
+            narrow += static_cast<char>(c);
+        if (!narrow.empty() && std::find(list.begin(), list.end(), narrow) == list.end())
+            list.push_back(narrow);
+    };
+    for (const auto& language : languages) {
+        add(language);
+        add(language.substr(0, language.find(L'-')));
+    }
+    add(L"en-US");
+    add(L"en");
+    std::string joined;
+    for (const auto& item : list)
+        joined += (joined.empty() ? "" : ",") + item;
+    return joined;
+}
+
 static void ensureCefInitialized(int64_t profileId)
 {
     if (g_cef_initialized) return;
@@ -1361,6 +1610,15 @@ static void ensureCefInitialized(int64_t profileId)
     std::wstring localesDir = engineDir + L"\\locales";
     CefString(&settings.locales_dir_path) = localesDir;
 
+    // Chromium's own strings and the Accept-Language header follow the
+    // Windows display language (CEF would otherwise use en-US).
+    auto uiLanguages = windowsUiLanguages();
+    std::wstring locale = chromiumLocale(uiLanguages.front(), localesDir);
+    std::string acceptLanguageList = acceptLanguages(uiLanguages);
+    CefString(&settings.locale) = locale;
+    CefString(&settings.accept_language_list) = acceptLanguageList;
+    orion::log_info("CEF: locale %ls, Accept-Language %s", locale.c_str(), acceptLanguageList.c_str());
+
     // Sec-CH-UA brand metadata is NOT derived from this string (it stays
     // Chromium-versioned); the per-view override and the request-handler
     // header strip keep client hints from contradicting the UA.
@@ -1374,6 +1632,9 @@ static void ensureCefInitialized(int64_t profileId)
     // Kick-start the message pump — process any work queued during initialization.
     if (g_cef_initialized) {
         applyEnginePreferences();
+        // Ad and tracker blocking (adblock.h): Blink checks requests in
+        // this process, so it keeps the engine.
+        orion::adblock::start(orion::adblock::defaultDataDir(), std::filesystem::path(exeDir) / L"adblock.log", true);
         CefDoMessageLoopWork();
     }
 }
@@ -1399,10 +1660,51 @@ void pumpCefMessageLoop()
 // browser_engine.h implementation
 // ---------------------------------------------------------------------------
 
-HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId, const char* initialUrl)
+// Returns the private session's context once it can host browsers, creating
+// it on first use. Context initialization may complete asynchronously and a
+// browser cannot be created on an uninitialized context, so this pumps CEF
+// briefly until it is ready. nullptr if it never becomes ready.
+static CefRefPtr<CefRequestContext> privateRequestContext()
+{
+    if (!g_private_context) {
+        g_private_context_handler = new PrivateContextHandler();
+        CefRequestContextSettings settings;  // empty cache_path = in-memory only
+        g_private_context = CefRequestContext::CreateContext(settings, g_private_context_handler.get());
+        orion::log_info("CEF: private session created");
+    }
+    // Local references: pumping CEF can re-enter the app, which may end the
+    // session (endPrivateSession clears the globals) while we wait.
+    CefRefPtr<CefRequestContext> context = g_private_context;
+    CefRefPtr<PrivateContextHandler> handler = g_private_context_handler;
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (context && !handler->ready && GetTickCount64() < deadline) {
+        CefDoMessageLoopWork();
+        if (!handler->ready)
+            Sleep(1);
+    }
+    if (!context || !handler->ready) {
+        orion::log_error("CEF: private session did not initialize");
+        return nullptr;
+    }
+    return context;
+}
+
+void endPrivateSession()
+{
+    if (!g_private_context)
+        return;
+    // Open private browsers hold their own reference; the in-memory profile
+    // goes away when the last of them closes.
+    g_private_context = nullptr;
+    g_private_context_handler = nullptr;
+    orion::log_info("CEF: private session ended");
+}
+
+HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId, const char* initialUrl, bool isPrivate)
 {
     const char* url = (initialUrl && *initialUrl) ? initialUrl : "about:blank";
-    orion::log_info("CEF: createBrowserView — parent=%p profileId=%lld initialUrl='%s'", parentHwnd, profileId, url);
+    orion::log_info("CEF: createBrowserView — parent=%p profileId=%lld private=%d initialUrl='%s'",
+        parentHwnd, profileId, isPrivate ? 1 : 0, url);
 
     ensureCefInitialized(profileId);
     if (!g_cef_initialized) {
@@ -1428,8 +1730,15 @@ HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t prof
     CefBrowserSettings browserSettings;
     CefRefPtr<OrionCefClient> client = new OrionCefClient(entry);
 
+    CefRefPtr<CefRequestContext> requestContext;  // nullptr = the profile's context
+    if (isPrivate) {
+        requestContext = privateRequestContext();
+        if (!requestContext)
+            return nullptr;  // never fall back to the profile's persistent context
+    }
+
     auto browser = CefBrowserHost::CreateBrowserSync(
-        windowInfo, client, url, browserSettings, nullptr, nullptr);
+        windowInfo, client, url, browserSettings, nullptr, requestContext);
 
     if (!browser) {
         orion::log_error("CEF: CreateBrowserSync failed");
@@ -1537,6 +1846,10 @@ void cleanBrowserEngine()
 
         g_browsers.clear();
 
+        // CEF objects must be released before CefShutdown.
+        g_private_context = nullptr;
+        g_private_context_handler = nullptr;
+
         // No CefDoMessageLoopWork after this point (pumpCefMessageLoop
         // self-gates on g_cef_initialized). CefShutdown drains remaining
         // tasks and tears down the Chrome profile, flushing cookies and
@@ -1634,10 +1947,16 @@ static void applyEnginePreferences()
 {
     if (!g_cef_initialized)
         return;  // applied after CefInitialize instead
-    CefRefPtr<CefRequestContext> context = CefRequestContext::GetGlobalContext();
-    if (!context)
-        return;
+    if (CefRefPtr<CefRequestContext> context = CefRequestContext::GetGlobalContext())
+        applyEnginePreferencesTo(context);
+    // A private session still initializing gets them in its
+    // OnRequestContextInitialized.
+    if (g_private_context && g_private_context_handler && g_private_context_handler->ready)
+        applyEnginePreferencesTo(g_private_context);
+}
 
+static void applyEnginePreferencesTo(const CefRefPtr<CefRequestContext>& context)
+{
     auto setPref = [&context](const char* pref, CefRefPtr<CefValue> value) {
         CefString error;
         if (!context->SetPreference(pref, value, error)) {

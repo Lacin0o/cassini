@@ -52,11 +52,13 @@ void cancelAllWebKitAuthChallenges();
 // Profile-default UA applied to every page at creation (window.open popups
 // included); per-view setUserAgent overwrites it. Empty = WebKit's own UA.
 void setWebKitDefaultUserAgent(const std::wstring& userAgent);
+// Drops the private session's cached profile (see endPrivateSession).
+void endWebKitPrivateSession();
 
 class WebKitBrowserWindow : public BrowserWindow {
 public:
     static std::shared_ptr<BrowserWindow> create(BrowserWindowClient&, HWND mainWnd, bool useLayeredWebView = false,
-        const std::filesystem::path& profileDataPath = {});
+        const std::filesystem::path& profileDataPath = {}, bool isPrivate = false);
 
     // Public so webkit.cpp's popup plumbing can construct a view bound to
     // an externally-supplied WKPageConfigurationRef (window.open case).
@@ -88,8 +90,14 @@ public:
 
     // Applies the app-wide effective appearance to this view and its Web
     // Inspector (drives prefers-color-scheme; sticky across web-process
-    // relaunch).
+    // relaunch, and on stock WebKit reapplied after each committed
+    // navigation, see didCommitNavigation).
     void setUseDarkAppearance(bool useDarkAppearance);
+
+    // Asks the page for a fresh frame. The GPU process draws the page
+    // straight into the view's window and presents again only when the page
+    // changes, so a view shown after being hidden can stay black otherwise.
+    void forceRepaint();
 
     // Closes the Web Inspector; the client's devToolsViewChanged(nullptr)
     // follows.
@@ -142,6 +150,7 @@ private:
     static void beganExitFullScreen(WKPageRef, WKRect initialFrame, WKRect finalFrame, WKCompletionListenerRef, const void*);
     static void extractFavicon(WKPageRef, const void* clientInfo);
     static void didFinishNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const void*);
+    static void didCommitNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const void*);
     static void faviconScriptCompleted(WKTypeRef result, WKErrorRef error, void* context);
     static void decidePolicyForNavigationAction(WKPageRef, WKNavigationActionRef, WKFramePolicyListenerRef, WKTypeRef, const void*);
     static void decidePolicyForNavigationResponse(WKPageRef, WKNavigationResponseRef, WKFramePolicyListenerRef, WKTypeRef, const void*);
@@ -179,6 +188,7 @@ private:
     // Mirror of PageLoadState::isLoading: the C API has no getter, and the
     // state client's didChangeIsLoading fires only on actual flips.
     bool m_isLoading { false };
+    bool m_useDarkAppearance { false };
 
     // Hit-test context stashed by getContextMenuFromProposedMenu for the
     // showContextMenu call that follows synchronously on the same stack;

@@ -24,15 +24,25 @@ if defined VSPATH (
     winget install --source winget --id Microsoft.VisualStudio.Community --exact --accept-source-agreements --accept-package-agreements --override "--passive --config %~dp0.vsconfig"
 )
 
-REM Install Google Cloud SDK if not already installed.
-where gcloud >nul 2>nul
+REM Rust: builds the ad blocking engine (OrionAdblock).
+where cargo >nul 2>nul
 if errorlevel 1 (
     echo.
-    echo === Installing Google Cloud SDK ===
-    winget install --source winget --id Google.CloudSDK --exact --accept-source-agreements --accept-package-agreements
+    echo === Installing Rust ===
+    winget install --source winget --id Rustlang.Rustup --exact --accept-source-agreements --accept-package-agreements
 ) else (
     echo.
-    echo === Google Cloud SDK already installed, skipping ===
+    echo === Rust already installed, skipping ===
+)
+
+REM Google Cloud SDK: only for Kagi's GCS caches (ORION_USE_KAGI_GCS=1).
+if "%ORION_USE_KAGI_GCS%"=="1" (
+    where gcloud >nul 2>nul
+    if errorlevel 1 (
+        echo.
+        echo === Installing Google Cloud SDK ===
+        winget install --source winget --id Google.CloudSDK --exact --accept-source-agreements --accept-package-agreements
+    )
 )
 
 
@@ -42,9 +52,7 @@ echo === Done ===
 echo.
 echo Next steps:
 echo   1. Restart your terminal to pick up PATH changes
-echo   2. Run: gcloud auth login
-echo   3. Verify GCS access: scripts\gsutil.cmd ls gs://kagi-orion-windows-artifacts/
-echo   4. Run setup_orion_gtk_submodule.bat
+echo   2. Run setup_orion_gtk_submodule.bat and follow README.md
 echo.
 echo   NOTE: Webkit projects exist in the solution, but are by default not generated.
 echo   Visual Studio might complain about some projects failing to load, but this is OK.

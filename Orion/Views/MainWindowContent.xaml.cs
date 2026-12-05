@@ -54,7 +54,7 @@ namespace Orion
                 ?? OrionBackend.GetProfiles().First(p => p.IsDefault);
 
             // ViewModel must be created before InitializeComponent so x:Bind can resolve
-            ViewModel = new MainWindowViewModel(profile, MainWindow.PendingTabGroups);
+            ViewModel = new MainWindowViewModel(profile, MainWindow.PendingTabGroups, MainWindow.PendingIsPrivate);
 
             // Load sidebar settings before InitializeComponent so IsPaneOpen binding
             // picks up the correct value immediately (avoids visual flicker)
@@ -74,7 +74,9 @@ namespace Orion
             InitializeHistoryRecording();
             InitializeFindBar();
             InitializeDevToolsPane();
-            ThemeService.Register(this);
+            ThemeService.Register(this, forceDark: ViewModel.IsPrivate);
+            if (ViewModel.IsPrivate)
+                PrivateBadge.Visibility = Visibility.Visible;
 
             // Build the hamburger menu and sidebar mode UI
             BuildMainMenu();

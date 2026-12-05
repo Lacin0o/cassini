@@ -29,7 +29,7 @@ namespace Orion
 
             // settings::search::search_engine — enum, default: kagi
             int searchEngine = OrionBackend.GetIntSetting(ProfileId,
-                "settings::search::search_engine", "settings::search", "search_engine", (int)SearchEngine.kagi);
+                "settings::search::search_engine", "settings::search", "search_engine", (int)SearchEngines.Default);
             int seIdx = Array.IndexOf(SearchEngines.All, (SearchEngine)searchEngine);
             SearchEngineComboBox.SelectedIndex = seIdx >= 0 ? seIdx : 0;
 
@@ -75,8 +75,8 @@ namespace Orion
         private void SearchEngine_SelectionChanged(object _sender, SelectionChangedEventArgs _e)
         {
             int idx = SearchEngineComboBox?.SelectedIndex ?? 0;
-            int value = (int)(idx >= 0 && idx < SearchEngines.All.Length ? SearchEngines.All[idx] : SearchEngine.kagi);
-            SaveInt("settings::search::search_engine", "settings::search", "search_engine", value, (int)SearchEngine.kagi);
+            int value = (int)(idx >= 0 && idx < SearchEngines.All.Length ? SearchEngines.All[idx] : SearchEngines.Default);
+            SaveInt("settings::search::search_engine", "settings::search", "search_engine", value, (int)SearchEngines.Default);
         }
 
         private void AlsoUseInPrivateBrowsing_Changed(object _sender, RoutedEventArgs _e)

@@ -11,6 +11,12 @@
     exit /b 1
 )
 
+@rem Start from the PATH a new console window has: every build in the same
+@rem window otherwise has vcvars64 append its directories to PATH once more,
+@rem until cmd fails with "The input line is too long".
+@for /f "usebackq delims=" %%P in (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"`) do @set "PATH=%%P"
+@set "ORION_VSENV_PATH="
+
 path %ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%path%
 for /F "usebackq delims=" %%I in (`vswhere.exe -version 18.0 -property installationPath`) do set VSPATH=%%I
 
@@ -28,6 +34,13 @@ call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=%MSVC_VER%
 @rem otherwise keep growing PATH.
 @if defined ORION_VSENV_PATH exit /b 0
 @set ORION_VSENV_PATH=1
+
+rem Drop LIB entries that do not exist: vcvars64 adds atlmfc\lib even when
+rem the ATL component is not installed, and the C# compiler warns (CS1668).
+set "_ORION_LIB="
+for %%P in ("%LIB:;=";"%") do if not "%%~P"=="" if exist "%%~P\" call set "_ORION_LIB=%%_ORION_LIB%%%%~P;"
+set "LIB=%_ORION_LIB%"
+set "_ORION_LIB="
 
 rem vcvars64 *appends* VS-bundled LLVM, CMake, and Ninja to PATH; we *prepend*
 rem instead so that we build reproducibly even if stand-alone tools are installed.

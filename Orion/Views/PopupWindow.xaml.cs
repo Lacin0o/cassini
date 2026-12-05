@@ -21,7 +21,10 @@ namespace Orion
 
         internal PopupWindowContent Content_ => PopupContent;
 
-        public PopupWindow(int width, int height, bool showLocationBar)
+        /// <param name="isPrivate">Opened from a private window: the popup
+        /// already shares that window's in-memory session (the engine gives
+        /// popups their opener's); this only marks it with the private icon.</param>
+        public PopupWindow(int width, int height, bool showLocationBar, bool isPrivate = false)
         {
             InitializeComponent();
             PopupContent.ShowLocationBar = showLocationBar;
@@ -29,7 +32,7 @@ namespace Orion
 
             ExtendsContentIntoTitleBar = true;
             SetTitleBar(PopupContent.TitleBarElementRef);
-            Utils.SetOrionWindowIcon(this);
+            Utils.SetOrionWindowIcon(this, isPrivate);
             AltMenuBeepSuppressor.Attach(this);
 
             if (width > 0 && height > 0)

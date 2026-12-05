@@ -1,0 +1,52 @@
+From 648173b03a8232fc3c2f779e2d556d36be1bae56 Mon Sep 17 00:00:00 2001
+From: Orion patches <orion@localhost>
+Date: Fri, 4 Dec 2026 12:29:06 +0100
+Subject: [PATCH 8/9] [Win] Honor the full screen client set through the C API
+
+PageClientImpl::setFullScreenClientForTesting dropped the client, and the
+Windows page client's own full screen implementation reports failure, so
+element full screen could not work for C API embedders. Keep the client and
+return it from fullScreenManagerProxyClient(), as the GTK port does.
+---
+ Source/WebKit/UIProcess/win/PageClientImpl.cpp | 6 +++++-
+ Source/WebKit/UIProcess/win/PageClientImpl.h   | 3 +++
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.cpp b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+index 0ec4f66b..04bfe9cd 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.cpp
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+@@ -299,11 +299,15 @@ void PageClientImpl::didCommitLoadForMainFrame(const String& /* mimeType */, boo
+ #if ENABLE(FULLSCREEN_API)
+ WebFullScreenManagerProxyClient& PageClientImpl::fullScreenManagerProxyClient()
+ {
++    if (m_fullscreenClientForTesting)
++        return *m_fullscreenClientForTesting;
++
+     return *this;
+ }
+ 
+-void PageClientImpl::setFullScreenClientForTesting(std::unique_ptr<WebFullScreenManagerProxyClient>&&)
++void PageClientImpl::setFullScreenClientForTesting(std::unique_ptr<WebFullScreenManagerProxyClient>&& client)
+ {
++    m_fullscreenClientForTesting = WTF::move(client);
+ }
+ 
+ void PageClientImpl::closeFullScreenManager()
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.h b/Source/WebKit/UIProcess/win/PageClientImpl.h
+index 85b82ed6..c7502f72 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.h
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.h
+@@ -166,6 +166,9 @@ private:
+     DefaultUndoController m_undoController;
+ 
+     WebView& m_view;
++#if ENABLE(FULLSCREEN_API)
++    std::unique_ptr<WebFullScreenManagerProxyClient> m_fullscreenClientForTesting;
++#endif
+ };
+ 
+ } // namespace WebKit
+-- 
+2.43.0
+

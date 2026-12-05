@@ -98,6 +98,8 @@ std::string profileEngineFromLegacy(sqlite3* legacy, int64_t profile_id)
         if (engine == "blink")
             return "blink";
     }
+    // Profiles from before the engine setting ran WebKit; keep them on it,
+    // since profile data is per engine. New profiles default to Blink.
     return "webkit";
 }
 
@@ -272,7 +274,7 @@ int64_t CommonDb::create_profile(
         if (!stmt.valid())
             return 0;
         stmt.bind(1, name).bind(2, icon.empty() ? std::string(kDefaultIcon) : icon)
-            .bind(3, engine.empty() ? std::string("webkit") : engine)
+            .bind(3, engine.empty() ? std::string("blink") : engine)
             .bind(4, kMinProfileId);
         if (!stmt.step_row())
             return 0;
@@ -285,6 +287,40 @@ int64_t CommonDb::create_profile(
         orion::log_error("CommonDb> cannot create profile dir for %lld: %s",
             (long long)id, ec.message().c_str());
     return id;
+}
+
+bool CommonDb::ensure_engine_profiles()
+{
+    if (!open())
+        return false;
+    {
+        Stmt done(m_db, "SELECT 1 FROM meta WHERE key = 'engine_profiles'");
+        if (done.valid() && done.step_row())
+            return true;
+    }
+
+    constexpr const char* kSaturn = "\xF0\x9F\xAA\x90"; // U+1FA90 ringed planet
+    constexpr const char* kRocket = "\xF0\x9F\x9A\x80"; // U+1F680 rocket
+    bool hasBlink = false;
+    bool hasWebKit = false;
+    for (RegistryProfile& profile : get_profiles()) {
+        if (profile.engine == "blink") {
+            if (!hasBlink && profile.name == "Default" && profile.icon == kDefaultIcon) {
+                profile.name = "Blink";
+                profile.icon = kSaturn;
+                update_profile(profile);
+            }
+            hasBlink = true;
+        } else if (profile.engine == "webkit") {
+            hasWebKit = true;
+        }
+    }
+    // Blink first: on a fresh install the first profile becomes the default.
+    if (!hasBlink && create_profile("Blink", kSaturn, "blink") == 0)
+        return false;
+    if (!hasWebKit && create_profile("WebKit", kRocket, "webkit") == 0)
+        return false;
+    return execSql(m_db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('engine_profiles', '1');");
 }
 
 bool CommonDb::update_profile(const RegistryProfile& profile)

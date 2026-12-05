@@ -223,8 +223,9 @@ extern "C" __declspec(dllexport) int64_t ResolveStartupProfile(int64_t requested
     orion::CommonDb& common = orion::CommonDb::instance();
     if (!common.open() || !common.migrate_legacy_if_needed())
         return 0;
+    common.ensure_engine_profiles();
     if (common.get_profiles().empty()
-        && common.create_profile("Default", "", "webkit") == 0)
+        && common.create_profile("Default", "", "blink") == 0)
         return 0;
     if (requested_id != 0)
         return common.get_profile(requested_id) ? requested_id : 0;
@@ -252,9 +253,11 @@ extern "C" __declspec(dllexport) const char* InitOrionCore(int64_t profile_id)
     if (!common.migrate_legacy_if_needed())
         return ReturnString("Error: splitting the legacy profile database failed — see log");
 
-    // Fresh install: seed the registry with a default profile.
+    // Fresh install: Blink and WebKit profiles (ensure_engine_profiles); the
+    // plain default profile is only a fallback should that fail.
+    common.ensure_engine_profiles();
     if (common.get_profiles().empty()
-        && common.create_profile("Default", "", "webkit") == 0)
+        && common.create_profile("Default", "", "blink") == 0)
         return ReturnString("Error: cannot create the default profile");
 
     std::optional<orion::RegistryProfile> profile = profile_id != 0
@@ -834,24 +837,34 @@ extern "C" __declspec(dllexport) void PumpCefMessageLoop()
         engine->pumpCefMessageLoop();
 }
 
-extern "C" __declspec(dllexport) HWND CreateOrionWindow(HWND parentWindow, BrowserCallbacks browserCallbacks, int64_t profileId)
+// isPrivate: the view joins the in-memory private session (see
+// BrowserEngine::createBrowserView).
+extern "C" __declspec(dllexport) HWND CreateOrionWindow(HWND parentWindow, BrowserCallbacks browserCallbacks, int64_t profileId, int8_t isPrivate)
 {
     BrowserEngine* engine = orionLoadedEngine();
     if (!engine) {
         orion::log_error("CreateOrionWindow: no browser engine loaded");
         return nullptr;
     }
-    return engine->createBrowserView(parentWindow, browserCallbacks, profileId, nullptr);
+    return engine->createBrowserView(parentWindow, browserCallbacks, profileId, nullptr, isPrivate != 0);
 }
 
-extern "C" __declspec(dllexport) HWND CreateOrionWindowWithUrl(HWND parentWindow, BrowserCallbacks browserCallbacks, int64_t profileId, const char* url)
+extern "C" __declspec(dllexport) HWND CreateOrionWindowWithUrl(HWND parentWindow, BrowserCallbacks browserCallbacks, int64_t profileId, const char* url, int8_t isPrivate)
 {
     BrowserEngine* engine = orionLoadedEngine();
     if (!engine) {
         orion::log_error("CreateOrionWindowWithUrl: no browser engine loaded");
         return nullptr;
     }
-    return engine->createBrowserView(parentWindow, browserCallbacks, profileId, url);
+    return engine->createBrowserView(parentWindow, browserCallbacks, profileId, url, isPrivate != 0);
+}
+
+// Ends the private browsing session once the last private window has
+// closed: the next private window starts with no cookies, cache or storage.
+extern "C" __declspec(dllexport) void EndPrivateBrowsingSession()
+{
+    if (BrowserEngine* engine = orionLoadedEngine())
+        engine->endPrivateSession();
 }
 
 // Popup/OpenURL callbacks (set once by C# during app init); engines read
@@ -1881,8 +1894,10 @@ extern "C" __declspec(dllexport) void FreeWindows(WindowNative* windows)
     free(windows);
 }
 
+// is_private: the core never adds the window to Recently Closed and the app
+// deletes it when it closes (and at every startup).
 extern "C" __declspec(dllexport) int64_t CreateOrionWindowEntry(
-    int64_t profile_id, int8_t is_tab_group, int8_t has_ui_window)
+    int64_t profile_id, int8_t is_tab_group, int8_t has_ui_window, int8_t is_private)
 {
     if (!g_core_api || profile_id == 0) return 0;
 
@@ -1890,6 +1905,7 @@ extern "C" __declspec(dllexport) int64_t CreateOrionWindowEntry(
     q.profile_id    = orion::ProfileId(profile_id);
     q.is_tab_group  = is_tab_group != 0;
     q.has_ui_window = has_ui_window != 0;
+    q.is_private    = is_private != 0;
 
     int64_t result = 0;
     bool done = false;
@@ -2908,7 +2924,7 @@ extern "C" __declspec(dllexport) void ExportProfileData(
                 g_sync_handle.reset();
                 g_sync_service.reset();
             });
-    } catch (const std::exception& e) {
+    } catch (const std::exception&) {
     }
 }
 
@@ -2941,7 +2957,7 @@ extern "C" __declspec(dllexport) void ImportProfileData(
                 g_sync_handle.reset();
                 g_sync_service.reset();
             });
-    } catch (const std::exception& e) {
+    } catch (const std::exception&) {
     }
 }
 

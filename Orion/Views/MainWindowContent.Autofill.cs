@@ -80,7 +80,9 @@ namespace Orion
 
         private void OnAutofillFormSubmit(NativeWebView webView, BrowserTab tab, string json)
         {
-            if (!GetSavePasswordEnabled())
+            // Private windows never offer to save passwords (filling saved
+            // ones still works).
+            if (ViewModel.IsPrivate || !GetSavePasswordEnabled())
                 return;
 
             string? url = tab.Url;
@@ -189,7 +191,7 @@ namespace Orion
                 DialogContent = new Microsoft.UI.Xaml.Controls.TextBlock
                 {
                     Text = "Would you like to save this password?\n\n" +
-                           "You can view and remove saved passwords in Orion password settings.",
+                           "You can view and remove saved passwords in Cassini password settings.",
                     TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
                 },
                 PrimaryButtonText = "Save Password",
@@ -207,7 +209,7 @@ namespace Orion
                 DialogContent = new Microsoft.UI.Xaml.Controls.TextBlock
                 {
                     Text = "Would you like to update the password for this website?\n\n" +
-                           "You can view and remove saved passwords in Orion password settings.",
+                           "You can view and remove saved passwords in Cassini password settings.",
                     TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
                 },
                 PrimaryButtonText = "Update Password",

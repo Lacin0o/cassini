@@ -14,10 +14,12 @@ public:
     int checkBrowserSubprocess() override { return ::checkBrowserSubprocess(); }
     HANDLE getCefWakeupEventHandle() override { return ::getCefWakeupEventHandle(); }
     void pumpCefMessageLoop() override { ::pumpCefMessageLoop(); }
-    HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId, const char* initialUrl) override
+    HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId,
+        const char* initialUrl, bool isPrivate) override
     {
-        return ::createBrowserView(parentHwnd, callbacks, profileId, initialUrl);
+        return ::createBrowserView(parentHwnd, callbacks, profileId, initialUrl, isPrivate);
     }
+    void endPrivateSession() override { ::endPrivateSession(); }
     void destroyBrowserView(HWND hwnd) override { ::destroyBrowserView(hwnd); }
     void cleanBrowserEngine() override { ::cleanBrowserEngine(); }
     HRESULT loadURL(HWND hwnd, const std::string& url) override { return ::loadURL(hwnd, url); }

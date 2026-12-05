@@ -75,14 +75,16 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)vendor\cef;$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)vendor\cef;$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;$(SolutionDir)OrionAdblock\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;libcef.lib;libcef_dll_wrapper.lib;Crypt32.lib;Normaliz.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)vendor\cef\Debug;$(SolutionDir)vendor\cef\build\libcef_dll_wrapper\Debug;$(SolutionDir)vcpkg_installed\$(Platform)-windows\debug\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;libcef.lib;libcef_dll_wrapper.lib;Crypt32.lib;Normaliz.lib;orion_adblock.lib;ntdll.lib;synchronization.lib;bcrypt.lib;urlmon.lib;wininet.lib;yyjson.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)vendor\cef\Debug;$(SolutionDir)vendor\cef\build\libcef_dll_wrapper\Debug;$(SolutionDir)vcpkg_installed\$(Platform)-windows\debug\lib;$(SolutionDir)OrionAdblock\target\release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- orion_adblock.lib is a release build (msvcrt); use the debug CRT throughout. -->
+      <IgnoreSpecificDefaultLibraries>msvcrt.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -97,18 +99,19 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)vendor\cef;$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)vendor\cef;$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;$(SolutionDir)OrionAdblock\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;libcef.lib;libcef_dll_wrapper.lib;Crypt32.lib;Normaliz.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)vendor\cef\Release;$(SolutionDir)vendor\cef\build\libcef_dll_wrapper\Release;$(SolutionDir)vcpkg_installed\$(Platform)-windows\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;libcef.lib;libcef_dll_wrapper.lib;Crypt32.lib;Normaliz.lib;orion_adblock.lib;ntdll.lib;synchronization.lib;bcrypt.lib;urlmon.lib;wininet.lib;yyjson.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)vendor\cef\Release;$(SolutionDir)vendor\cef\build\libcef_dll_wrapper\Release;$(SolutionDir)vcpkg_installed\$(Platform)-windows\lib;$(SolutionDir)OrionAdblock\target\release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="browser_engine.h" />
+    <ClInclude Include="adblock.h" />
     <ClInclude Include="browser_engine_types.h" />
     <ClInclude Include="download_bridge.h" />
     <ClInclude Include="engine_impl.h" />
@@ -124,6 +127,7 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="cef.cpp" />
+    <ClCompile Include="adblock.cpp" />
     <ClCompile Include="cef_engine_plugin.cpp" />
     <ClCompile Include="host_shim.cpp" />
     <ClCompile Include="pch.cpp">
@@ -146,4 +150,14 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <!-- Ad blocking engine (OrionAdblock, Rust): built with cargo before the C++
+       sources. Always the release profile; its C API does not share CRT
+       state with the caller. Needs Rust (winget install Rustlang.Rustup). -->
+  <Target Name="BuildOrionAdblock" BeforeTargets="ClCompile">
+    <Exec Command="where cargo &gt;nul 2&gt;nul" IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CargoMissing" />
+    </Exec>
+    <Error Condition="'$(_CargoMissing)' != '0'" Text="Rust is not installed or not on PATH. Install it with: winget install --id Rustlang.Rustup -e  (then open a new terminal)." />
+    <Exec Command="cargo build --release --locked --manifest-path &quot;$(SolutionDir)OrionAdblock\Cargo.toml&quot;" />
+  </Target>
 </Project>

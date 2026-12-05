@@ -1,0 +1,46 @@
+From 00c33de406aead658e58530c18feb58a1e53214f Mon Sep 17 00:00:00 2001
+From: Orion patches <orion@localhost>
+Date: Fri, 4 Dec 2026 10:42:04 +0100
+Subject: [PATCH 7/9] [Win] Install the page configuration's URL scheme
+ handlers
+
+WKWebView copies API::PageConfiguration's URL scheme handlers onto its
+WebPageProxy; the Windows WebView did not, so custom scheme loads reached
+the network process and failed as unsupported protocols. Install them after
+creating the page, as WKWebView does.
+---
+ Source/WebKit/UIProcess/win/WebView.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/Source/WebKit/UIProcess/win/WebView.cpp b/Source/WebKit/UIProcess/win/WebView.cpp
+index 2957c75d..a792b008 100644
+--- a/Source/WebKit/UIProcess/win/WebView.cpp
++++ b/Source/WebKit/UIProcess/win/WebView.cpp
+@@ -41,6 +41,7 @@
+ #include "WebPageGroup.h"
+ #include "WebPageProxy.h"
+ #include "WebProcessPool.h"
++#include "WebURLSchemeHandler.h"
+ #include <WebCore/Cursor.h>
+ #include <WebCore/Document.h>
+ #include <WebCore/Editor.h>
+@@ -241,8 +242,16 @@ WebView::WebView(RECT rect, const API::PageConfiguration& configuration, HWND pa
+ 
+     Ref pageConfiguration = configuration.copy();
+     pageConfiguration->preferences().setAllowTestOnlyIPC(pageConfiguration->allowTestOnlyIPC());
++    // Install the configuration's URL scheme handlers on the page, as WKWebView
++    // does; without this, custom scheme loads reach the network process and
++    // fail as unsupported protocols.
++    Vector<std::pair<String, Ref<WebURLSchemeHandler>>> urlSchemeHandlers;
++    for (auto& pair : pageConfiguration->urlSchemeHandlers())
++        urlSchemeHandlers.append({ pair.key, pair.value.copyRef() });
+     WebProcessPool& processPool = pageConfiguration->processPool();
+     lazyInitialize(m_page, processPool.createWebPage(*m_pageClient, WTF::move(pageConfiguration)));
++    for (auto& [scheme, handler] : urlSchemeHandlers)
++        m_page->setURLSchemeHandlerForScheme(WTF::move(handler), scheme);
+ 
+     auto& configurationFromPage = m_page->configuration();
+     m_page->initializeWebPage(configurationFromPage.openedSite(), configurationFromPage.initialSandboxFlags(), configurationFromPage.initialReferrerPolicy());
+-- 
+2.43.0
+

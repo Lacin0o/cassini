@@ -29,3 +29,16 @@ UnitTest/obj/
 
 # vcpkg installed packages
 vcpkg_installed/
+
+# Rust build output (OrionAdblock)
+/OrionAdblock/target/
+
+# Test installer output (make_installer.bat)
+/installer/Output/
+
+# WebKit development build (scripts/wk_dev_build.py.cmd) and scratch tools
+/external/webkit-build/
+/scratch/
+
+# Build logs written to the repo root
+/build.log

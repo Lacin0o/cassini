@@ -61,8 +61,16 @@ namespace Orion
         /// No unsubscription needed — the element owns the handler and roots
         /// are held weakly.
         /// </summary>
-        public static void Register(FrameworkElement root)
+        /// <param name="forceDark">Private windows are always dark and do not
+        /// follow the theme setting; they also leave the page appearance
+        /// (prefers-color-scheme), which is engine-wide, to the other windows.</param>
+        public static void Register(FrameworkElement root, bool forceDark = false)
         {
+            if (forceDark)
+            {
+                root.RequestedTheme = ElementTheme.Dark;
+                return;
+            }
             _roots.Add(new WeakReference<FrameworkElement>(root));
             root.RequestedTheme = RequestedElementTheme();
             Push(root.ActualTheme == ElementTheme.Dark);

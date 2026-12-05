@@ -76,7 +76,7 @@ namespace Orion
 
         public static long GetSharedPinnedTabsWindowId(long profileId) => 0;
 
-        public static long CreateTabGroupEntry(long profileId, bool isTabGroup, bool hasUiWindow) => Interlocked.Increment(ref _nextId);
+        public static long CreateTabGroupEntry(long profileId, bool isTabGroup, bool hasUiWindow, bool isPrivate = false) => Interlocked.Increment(ref _nextId);
 
         public static List<PersistedTabGroup> GetTabGroups(long profileId) => [];
 

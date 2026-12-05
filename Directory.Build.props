@@ -27,26 +27,25 @@
            (core debug mode in InitOrionCore)
        Never condition test-extension code or content on anything else. -->
   <PropertyGroup>
-    <OrionTestExtensions Condition="'$(OrionTestExtensions)' == ''">true</OrionTestExtensions>
+    <!-- Off by default: the test extension is a development tool. On stock
+         WebKit without the match-pattern patch, its scripts run in every page.
+         Enable with -p:OrionTestExtensions=true. -->
+    <OrionTestExtensions Condition="'$(OrionTestExtensions)' == ''">false</OrionTestExtensions>
   </PropertyGroup>
 
   <!-- vcpkg binary caching and gsutil PATH setup.
        MSBuild blocks System.Environment.SetEnvironmentVariable as a property function,
-       so we use an inline task to set env vars in the MSBuild process before vcpkg runs.
-       Requires: gcloud auth login (for GCS credentials) -->
+       so the C++ build's SetEnv task sets env vars in the MSBuild process before vcpkg runs.
+       Kagi's GCS cache (gcloud auth login with a @kagi.com account) is used only
+       when the ORION_USE_KAGI_GCS environment variable is 1; otherwise vcpkg's
+       local binary cache. -->
   <PropertyGroup>
-    <_VcpkgBinarySources>clear;x-gcs,gs://kagi-orion-windows-artifacts/,readwrite</_VcpkgBinarySources>
-    <VcpkgAdditionalInstallOptions>--z-tool-data-file="$(MSBuildThisFileDirectory)vcpkg-tools.json"</VcpkgAdditionalInstallOptions>
+    <_VcpkgBinarySources Condition="'$(ORION_USE_KAGI_GCS)' == '1'">clear;x-gcs,gs://kagi-orion-windows-artifacts/,readwrite</_VcpkgBinarySources>
+    <_VcpkgBinarySources Condition="'$(ORION_USE_KAGI_GCS)' != '1'">clear;default,readwrite</_VcpkgBinarySources>
+    <!-- The clean options drop a port's build directories once it built
+         (logs stay); WebKit's alone take tens of GB. -->
+    <VcpkgAdditionalInstallOptions>--z-tool-data-file="$(MSBuildThisFileDirectory)vcpkg-tools.json" --clean-buildtrees-after-build --clean-packages-after-build</VcpkgAdditionalInstallOptions>
   </PropertyGroup>
-  <UsingTask TaskName="_SetEnvVar" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <Name ParameterType="System.String" Required="true" />
-      <Value ParameterType="System.String" Required="true" />
-    </ParameterGroup>
-    <Task>
-      <Code Type="Fragment" Language="cs">System.Environment.SetEnvironmentVariable(Name, Value);</Code>
-    </Task>
-  </UsingTask>
   <!-- vcpkg's MSBuild integration only watches vcpkg.json and vcpkg-configuration.json.
        Add overlay port files so that portfile/triplet changes trigger a vcpkg reinstall. -->
   <ItemGroup>
@@ -90,13 +89,19 @@
          moving to the next, so clang.exe in the LLVM dir would be found before
          cl.exe if LLVM were first.
          Prepend scripts/ for gsutil.cmd (GCS binary cache transport). -->
-    <_SetEnvVar Name="PATH" Value="$(VCToolsInstallDir)bin\Hostx64\x64;$(VSINSTALLDIR)VC\Tools\Llvm\x64\bin;$(VSINSTALLDIR)Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;$(VSINSTALLDIR)Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;$(MSBuildThisFileDirectory)scripts;$(PATH)" />
-    <_SetEnvVar Name="VCPKG_BINARY_SOURCES" Value="$(_VcpkgBinarySources)" />
-    <_SetEnvVar Name="VCPKG_FORCE_DOWNLOADED_BINARIES" Value="1" />
+    <!-- SetEnv comes with the C++ build (only vcxproj files run this target).
+         An inline C# task would be compiled first, and csc warns (CS1668)
+         about the ATL library folder that the C++ build lists in LIB when
+         the ATL component is not installed. -->
+    <SetEnv Name="PATH" Prefix="false" Value="$(VCToolsInstallDir)bin\Hostx64\x64;$(VSINSTALLDIR)VC\Tools\Llvm\x64\bin;$(VSINSTALLDIR)Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;$(VSINSTALLDIR)Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;$(MSBuildThisFileDirectory)scripts;$(PATH)" />
+    <SetEnv Name="VCPKG_BINARY_SOURCES" Prefix="false" Value="$(_VcpkgBinarySources)" />
+    <SetEnv Name="VCPKG_FORCE_DOWNLOADED_BINARIES" Prefix="false" Value="1" />
     <Exec Command="gcloud auth print-access-token" ConsoleToMSBuild="true"
-          StandardOutputImportance="low" ContinueOnError="true">
+          StandardOutputImportance="low" ContinueOnError="true"
+          Condition="'$(ORION_USE_KAGI_GCS)' == '1'">
       <Output TaskParameter="ConsoleOutput" PropertyName="_GcloudToken" />
     </Exec>
-    <_SetEnvVar Name="GSUTIL_CMD_CURL_AUTHTOKEN" Value="$(_GcloudToken)" />
+    <SetEnv Name="GSUTIL_CMD_CURL_AUTHTOKEN" Prefix="false" Value="$(_GcloudToken)"
+                Condition="'$(ORION_USE_KAGI_GCS)' == '1'" />
   </Target>
 </Project>

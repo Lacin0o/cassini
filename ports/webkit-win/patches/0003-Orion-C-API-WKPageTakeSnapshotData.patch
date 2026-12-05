@@ -1,0 +1,90 @@
+From 510cd466af2b824a255e5c791c5308819f48b116 Mon Sep 17 00:00:00 2001
+From: Orion patches <orion@localhost>
+Date: Thu, 3 Dec 2026 20:13:23 +0100
+Subject: [PATCH 3/3] [Orion] C API: WKPageTakeSnapshotData
+
+Take a JPEG snapshot of the visible content, optionally scaled down to a
+maximum width, through the same WebPageProxy::takeSnapshotLegacy path the
+GTK port uses for webkit_web_view_get_snapshot. Orion uses it for tab
+thumbnails.
+---
+ Source/WebKit/UIProcess/API/C/WKPage.cpp | 36 ++++++++++++++++++++++++
+ Source/WebKit/UIProcess/API/C/WKPage.h   |  8 ++++++
+ 2 files changed, 44 insertions(+)
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index a7822002..b1165605 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -104,6 +104,9 @@
+ #include <WebCore/Cursor.h>
+ #include <WebCore/FrameLoaderClient.h>
+ #include <WebCore/GraphicsContext.h>
++#include <WebCore/ImageUtilities.h>
++#include <WebCore/NativeImage.h>
++#include <WebCore/ShareableBitmap.h>
+ #include <WebCore/MockRealtimeMediaSourceCenter.h>
+ #include <WebCore/OrganizationStorageAccessPromptQuirk.h>
+ #include <WebCore/Page.h>
+@@ -2892,6 +2895,39 @@ void WKPageGetSelectionAsWebArchiveData(WKPageRef pageRef, void* context, WKPage
+ {
+ }
+ 
++void WKPageTakeSnapshotData(WKPageRef pageRef, int32_t maxPixelWidth, int32_t jpegQuality, void* context, WKPageTakeSnapshotDataFunction callback)
++{
++    CRASH_IF_SUSPENDED;
++    Ref page = *toImpl(pageRef);
++
++    // An empty bitmap size means the visible rect at the device scale factor.
++    WebCore::IntSize bitmapSize;
++    if (maxPixelWidth > 0) {
++        WebCore::FloatSize deviceSize = page->viewSize();
++        deviceSize.scale(page->deviceScaleFactor());
++        if (deviceSize.width() > maxPixelWidth && deviceSize.height() > 0) {
++            float scale = maxPixelWidth / deviceSize.width();
++            bitmapSize = WebCore::IntSize(maxPixelWidth, std::max(1, static_cast<int>(std::lround(deviceSize.height() * scale))));
++        }
++    }
++
++    double quality = std::clamp(jpegQuality, 0, 100) / 100.0;
++    SnapshotOptions options { SnapshotOption::VisibleContentRect, SnapshotOption::ExcludeSelectionHighlighting };
++    page->takeSnapshotLegacy({ }, bitmapSize, options, [context, callback, quality](std::optional<WebCore::ShareableBitmap::Handle>&& handle) {
++        RefPtr<API::Data> data;
++        if (handle) {
++            if (RefPtr bitmap = WebCore::ShareableBitmap::create(WTF::move(*handle), WebCore::SharedMemory::Protection::ReadOnly)) {
++                if (RefPtr image = WebCore::NativeImage::create(bitmap->createPlatformImage(WebCore::BackingStoreCopy::DontCopyBackingStore))) {
++                    auto bytes = WebCore::encodeData(image, "image/jpeg"_s, quality);
++                    if (!bytes.isEmpty())
++                        data = API::Data::create(WTF::move(bytes));
++                }
++            }
++        }
++        callback(toAPI(data.get()), nullptr, context);
++    });
++}
++
+ void WKPageGetContentsAsMHTMLData(WKPageRef pageRef, void* context, WKPageGetContentsAsMHTMLDataFunction callback)
+ {
+     CRASH_IF_SUSPENDED;
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.h b/Source/WebKit/UIProcess/API/C/WKPage.h
+index 97642c71..844b9c73 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.h
++++ b/Source/WebKit/UIProcess/API/C/WKPage.h
+@@ -261,6 +261,14 @@ WK_EXPORT void WKPageGetSelectionAsWebArchiveData(WKPageRef page, void* context,
+ typedef void (*WKPageForceRepaintFunction)(WKErrorRef, void*);
+ WK_EXPORT void WKPageForceRepaint(WKPageRef page, void* context, WKPageForceRepaintFunction function);
+ 
++/* Orion: JPEG snapshot of the visible content, for tab thumbnails. When
++   maxPixelWidth is positive and the view is wider (in device pixels), the
++   snapshot is scaled down to that width. jpegQuality is 0-100. On failure the
++   callback gets a null WKDataRef. */
++#define WK_HAVE_PAGE_TAKE_SNAPSHOT_DATA 1
++typedef void (*WKPageTakeSnapshotDataFunction)(WKDataRef, WKErrorRef, void*);
++WK_EXPORT void WKPageTakeSnapshotData(WKPageRef page, int32_t maxPixelWidth, int32_t jpegQuality, void* context, WKPageTakeSnapshotDataFunction function);
++
+ /*
+     Some of the more common command name strings include the following, although any WebCore EditorCommand string is supported:
+     
+-- 
+2.43.0
+

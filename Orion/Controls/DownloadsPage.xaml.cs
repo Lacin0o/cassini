@@ -126,7 +126,7 @@ namespace Orion
             return [.. entries
                 .GroupBy(e => GetStatusCategory(e.Status))
                 .OrderBy(g => Array.IndexOf(categoryOrder, g.Key))
-                .Select(g => new DownloadGroup(g.Key, [.. g.OrderByDescending(e => e.StartTime)]))];
+                .Select(g => new DownloadGroup(g.Key, g.OrderByDescending(e => e.StartTime)))];
         }
 
         private void ApplyGrouping(string? filter = null)

@@ -1,24 +1,74 @@
 # --- Source acquisition ---
-# The source is a pruned tarball published to GCS by the webkit repo's CI for
-# every orion-windows commit: no test suites, no website content.
+# Two sources, tried in this order:
 #
-# scripts/fetch_webkit_src.py.cmd puts it in DOWNLOADS before vcpkg runs,
+# 1. Kagi fork (kagisearch/webkit): a pruned tarball published to Kagi's
+#    private GCS bucket, webkit-src-<WEBKIT_REF>.tar.zst in DOWNLOADS. Only
+#    fetched when ORION_USE_KAGI_GCS=1 (needs a @kagi.com gcloud account).
+# 2. Stock WebKit (WebKit/WebKit): a sparse checkout of WEBKIT_REF in
+#    external/webkit with the patches in patches/ applied, made by
+#    scripts/fetch_webkit_src.py.cmd. The patches add C API that Orion used
+#    from Kagi's fork. The fork already has that API, so they are not applied
+#    to its tarball.
+#
+# scripts/fetch_webkit_src.py.cmd prepares one of them before vcpkg runs,
 # because vcpkg builds its own PATH for portfiles and gcloud is not on it.
 file(READ "${CMAKE_CURRENT_LIST_DIR}/WEBKIT_REF" WEBKIT_REF)
 string(STRIP "${WEBKIT_REF}" WEBKIT_REF)
 
 set(WEBKIT_ARCHIVE "${DOWNLOADS}/webkit-src-${WEBKIT_REF}.tar.zst")
-if(NOT EXISTS "${WEBKIT_ARCHIVE}")
-    message(FATAL_ERROR
-        "No WebKit source tarball for ${WEBKIT_REF}.\n"
-        "Run scripts/fetch_webkit_src.py.cmd, or push the ref to an "
-        "*orion-windows* branch so its CI publishes one.")
-endif()
+get_filename_component(WEBKIT_LOCAL_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../../external/webkit" ABSOLUTE)
 
-vcpkg_extract_source_archive(SOURCE_PATH
-    ARCHIVE "${WEBKIT_ARCHIVE}"
-    SOURCE_BASE "${WEBKIT_REF}"
-)
+if(EXISTS "${WEBKIT_ARCHIVE}")
+    vcpkg_extract_source_archive(SOURCE_PATH
+        ARCHIVE "${WEBKIT_ARCHIVE}"
+        SOURCE_BASE "${WEBKIT_REF}"
+    )
+elseif(EXISTS "${WEBKIT_LOCAL_SOURCE}/Source/WebKit/CMakeLists.txt")
+    # The binary cache is keyed on WEBKIT_REF, so the checkout must match it.
+    vcpkg_find_acquire_program(GIT)
+    execute_process(
+        COMMAND "${GIT}" rev-parse HEAD
+        WORKING_DIRECTORY "${WEBKIT_LOCAL_SOURCE}"
+        OUTPUT_VARIABLE _wk_head
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _wk_head_result
+    )
+    if(NOT _wk_head_result EQUAL 0 OR NOT _wk_head STREQUAL WEBKIT_REF)
+        message(FATAL_ERROR
+            "external/webkit is at '${_wk_head}', but WEBKIT_REF is ${WEBKIT_REF}.\n"
+            "Run scripts/fetch_webkit_src.py.cmd to check out WEBKIT_REF.")
+    endif()
+    # The patches are part of the port, so they are in the binary cache key;
+    # the checkout must have exactly these applied. Same hash as
+    # patches_hash() in scripts/fetch_webkit_src.py.cmd.
+    file(GLOB _wk_patches LIST_DIRECTORIES false "${CMAKE_CURRENT_LIST_DIR}/patches/*.patch")
+    list(SORT _wk_patches)
+    set(_wk_patch_list "")
+    foreach(_wk_patch IN LISTS _wk_patches)
+        get_filename_component(_wk_patch_name "${_wk_patch}" NAME)
+        file(SHA256 "${_wk_patch}" _wk_patch_sha)
+        string(APPEND _wk_patch_list "${_wk_patch_name} ${_wk_patch_sha}\n")
+    endforeach()
+    string(SHA256 _wk_patches_hash "${_wk_patch_list}")
+    set(_wk_stamp "${WEBKIT_LOCAL_SOURCE}/.git/orion-patches")
+    set(_wk_applied "")
+    if(EXISTS "${_wk_stamp}")
+        file(READ "${_wk_stamp}" _wk_applied)
+        string(STRIP "${_wk_applied}" _wk_applied)
+    endif()
+    if(NOT _wk_applied STREQUAL _wk_patches_hash)
+        message(FATAL_ERROR
+            "external/webkit does not have the current ports/webkit-win/patches applied.\n"
+            "Run scripts/fetch_webkit_src.py.cmd to apply them.")
+    endif()
+    set(SOURCE_PATH "${WEBKIT_LOCAL_SOURCE}")
+else()
+    message(FATAL_ERROR
+        "No WebKit source for ${WEBKIT_REF}.\n"
+        "Run scripts/fetch_webkit_src.py.cmd: it checks out WEBKIT_REF from "
+        "WebKit/WebKit into external/webkit (or, with ORION_USE_KAGI_GCS=1, "
+        "downloads Kagi's tarball).")
+endif()
 
 # WebKit requires Perl during the build (code generation scripts)
 vcpkg_find_acquire_program(PERL)

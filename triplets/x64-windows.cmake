@@ -13,3 +13,11 @@ set(VCPKG_PLATFORM_TOOLSET_VERSION "${ORION_MSVC_VERSION}")
 # Hash the pin instead, so ABI hashes change only on MSVC_VERSION bumps.
 set(VCPKG_DISABLE_COMPILER_TRACKING ON)
 set(VCPKG_HASH_ADDITIONAL_FILES "${CMAKE_CURRENT_LIST_DIR}/../MSVC_VERSION")
+
+# WebKit: release only. A debug WebKit takes as long to build as the release
+# one and runs far slower; Debug builds of Orion use the release WebKit (its C
+# API does not share CRT state with the caller). Build a debug WebKit for
+# engine debugging with the LocalDebug configuration instead.
+if(PORT STREQUAL "webkit-win")
+    set(VCPKG_BUILD_TYPE release)
+endif()

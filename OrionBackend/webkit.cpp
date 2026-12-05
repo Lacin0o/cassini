@@ -181,13 +181,30 @@ bool BrowserTabContainer::authCredentialsRequested(std::wstring host, int32_t po
 }
 
 
+extern std::unordered_map<HWND, std::shared_ptr<BrowserWindow>> temp_browserWindows;
+
+// A view shown again after being hidden (tab switch, restored window) gets a
+// fresh frame shortly afterwards (WebKitBrowserWindow::forceRepaint), or it
+// can stay black until the page changes.
+constexpr UINT_PTR kRepaintAfterShowTimer = 0x4F52;
+constexpr UINT kRepaintAfterShowDelayMs = 50;
+
 // Subclass proc that intercepts reserved browser shortcuts before WebKit processes them.
 // Reserved keys (e.g. Ctrl+T, Ctrl+W) are handled directly by the browser and never
 // forwarded to the web page, matching Chromium's PreHandleKeyboardEvent pattern.
+// It also schedules the repaint after the view is shown (see above).
 static LRESULT CALLBACK ReservedKeySubclassProc(
     HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
     UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
 {
+    if (msg == WM_SHOWWINDOW && wParam)
+        SetTimer(hwnd, kRepaintAfterShowTimer, kRepaintAfterShowDelayMs, nullptr);
+    if (msg == WM_TIMER && wParam == kRepaintAfterShowTimer) {
+        KillTimer(hwnd, kRepaintAfterShowTimer);
+        if (auto it = temp_browserWindows.find(hwnd); it != temp_browserWindows.end())
+            static_cast<WebKitBrowserWindow*>(it->second.get())->forceRepaint();
+        return 0;
+    }
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
     {
         auto* container = reinterpret_cast<BrowserTabContainer*>(dwRefData);
@@ -242,17 +259,23 @@ HWND createBrowserViewFromPageConf(HWND parentHwnd, WKPageConfigurationRef pageC
     return hwnd;
 }
 
-HWND createBrowserView(HWND hwndParent, BrowserCallbacks callbacks, int64_t profileId, const char* /*initialUrl*/)
+void endPrivateSession()
+{
+    endWebKitPrivateSession();
+}
+
+HWND createBrowserView(HWND hwndParent, BrowserCallbacks callbacks, int64_t profileId, const char* /*initialUrl*/, bool isPrivate)
 {
     std::filesystem::path profilePath;
     if (profileId > 0)
         profilePath = getProfileDataPath(profileId, EngineId::WebKit);
 
-    orion::log_info("WebKit createBrowserView: profileId=%lld, profilePath=%s",
-        (long long)profileId, profilePath.empty() ? "(default)" : profilePath.string().c_str());
+    orion::log_info("WebKit createBrowserView: profileId=%lld, private=%d, profilePath=%s",
+        (long long)profileId, isPrivate ? 1 : 0,
+        isPrivate ? "(in memory)" : profilePath.empty() ? "(default)" : profilePath.string().c_str());
 
     BrowserTabContainer& container = temp_containers.emplace_back();
-    auto browserWindow = WebKitBrowserWindow::create(container, hwndParent, false, profilePath);
+    auto browserWindow = WebKitBrowserWindow::create(container, hwndParent, false, profilePath, isPrivate);
     HWND hwnd = browserWindow->hwnd();
     container.setHwnd(hwnd);
     container.setCallbacks(callbacks);

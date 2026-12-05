@@ -11,23 +11,38 @@ namespace Orion
     public static class Utils
     {
         /// <summary>
-        /// Sets the standard Orion app icon on the given window. Drives the
+        /// Sets the Cassini icon on the given window: violet for Blink,
+        /// turquoise for WebKit, night for private windows. Drives the
         /// taskbar entry, Alt-Tab thumbnail, and (when present) the title-bar
-        /// icon. Safe to call on every window — failures are silently ignored
-        /// so a missing asset can't crash the UI.
+        /// icon. WebKit and private windows also get their own taskbar button
+        /// (see <see cref="TaskbarIdentity"/>). Safe to call on every window —
+        /// failures are silently ignored so a missing asset can't crash the UI.
         /// </summary>
-        public static void SetOrionWindowIcon(Window window)
+        public static void SetOrionWindowIcon(Window window, bool isPrivate = false)
         {
+            string path = Path.Combine(AppContext.BaseDirectory, "Assets", WindowIconFile(isPrivate));
             try
             {
-                string path = Path.Combine(AppContext.BaseDirectory, "Assets", "orion.ico");
                 window.AppWindow.SetIcon(path);
             }
             catch
             {
                 // Non-fatal: window stays usable without the custom icon.
             }
+            if (isPrivate)
+                TaskbarIdentity.ApplyPrivate(window, path);
+            else if (OrionBackend.IsWebKitEngine)
+                TaskbarIdentity.ApplyWebKitProfile(window, path);
         }
+
+        /// <summary>
+        /// The icon file under Assets for a window of this process. The
+        /// engine is fixed per process; before it loads, the main icon.
+        /// </summary>
+        public static string WindowIconFile(bool isPrivate = false)
+            => isPrivate ? "cassini-private.ico"
+                : OrionBackend.IsWebKitEngine ? "cassini-webkit.ico"
+                : "cassini.ico";
 
 
         /// <summary>

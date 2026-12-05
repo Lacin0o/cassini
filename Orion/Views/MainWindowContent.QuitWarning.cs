@@ -51,7 +51,7 @@ namespace Orion
             string groupsWord = groupCount == 1 ? "tab group" : "tab groups";
             string tabsWord = tabCount == 1 ? "tab" : "tabs";
             string body = restoresOnReopen
-                ? $"You have {groupCount} open {groupsWord} containing {tabCount} {tabsWord} that will be restored when Orion reopens."
+                ? $"You have {groupCount} open {groupsWord} containing {tabCount} {tabsWord} that will be restored when Cassini reopens."
                 : $"You have {groupCount} open {groupsWord} containing {tabCount} {tabsWord} that will be closed.";
             if (quitAllProfiles)
                 body += "\n\nWindows of all profiles will be closed.";
@@ -67,7 +67,7 @@ namespace Orion
 
             var dialog = new PopupDialog
             {
-                Title = "Are you sure you want to quit Orion?",
+                Title = "Are you sure you want to quit Cassini?",
                 DialogContent = panel,
                 PrimaryButtonText = "Quit",
                 CloseButtonText = "Cancel",

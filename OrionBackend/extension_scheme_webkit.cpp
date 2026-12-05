@@ -3,6 +3,7 @@
 #include "utils.h"
 #include "webkit/Common2.h"
 #include "webkit/WKPtr.h"
+#include "webkit/WKForkFeatures.h"
 
 #include <WebKit/WKArray.h>
 #include <WebKit/WKContextPrivate.h>
@@ -13,7 +14,9 @@
 #include <WebKit/WKString.h>
 #include <WebKit/WKType.h>
 #include <WebKit/WKURL.h>
+#if ORION_WK_HAS_URL_SCHEME_HANDLER
 #include <WebKit/WKURLSchemeHandlerRef.h>
+#endif
 
 #include <src/log.h>
 
@@ -47,6 +50,7 @@ constexpr FixedScheme kExtensionSchemes[] = {
     { "extension-proxy", true, true },
 };
 
+#if ORION_WK_HAS_URL_SCHEME_HANDLER
 // The core's resource responses carry no content type (GTK guesses it from
 // the path too); WebKit would otherwise treat text/html as a download and
 // interrupt the navigation.
@@ -72,6 +76,7 @@ const char* mimeTypeForPath(const std::string& path)
     if (ext == "wasm") return "application/wasm";
     return "application/octet-stream";
 }
+#endif // ORION_WK_HAS_URL_SCHEME_HANDLER
 
 struct SchemeEntry {
     WebExtensionSchemeRegistration registration;
@@ -89,6 +94,7 @@ std::map<std::string, SchemeEntry>& schemeTable()
     return table;
 }
 
+#if ORION_WK_HAS_URL_SCHEME_HANDLER
 void sendResponse(WKURLSchemeTaskRef task, int status, const std::string& reason,
     const std::string& mimeType, const WebExtensionHttpHeaders& headers, const std::string& body)
 {
@@ -233,6 +239,7 @@ void extensionSchemeStart(WKPageConfigurationRef, WKURLSchemeTaskRef task, const
         completeTask(retainedTask.get(), path, response);
     });
 }
+#endif // ORION_WK_HAS_URL_SCHEME_HANDLER
 
 } // namespace
 
@@ -259,6 +266,23 @@ void registerExtensionSchemeHandlers(WKContextRef context, WKPageConfigurationRe
     // The flags mirror the core's registrations (see kExtensionSchemes); the
     // core's register_scheme calls arrive only after the world is activated,
     // i.e. after the first page configuration was built.
+#if !ORION_WK_HAS_URL_SCHEME_HANDLER
+    // Stock WebKit has no C API for custom URL scheme handlers, so extension
+    // pages cannot be served. Register the schemes as secure only, so pages
+    // that reference them are not blocked as mixed content.
+    static bool warned = false;
+    if (!warned) {
+        warned = true;
+        orion::log_warning("ExtensionScheme> this WebKit has no URL scheme handler C API; "
+                           "extension pages will not load");
+    }
+    for (const FixedScheme& scheme : kExtensionSchemes) {
+        auto wkScheme = adoptWK(WKStringCreateWithUTF8CString(scheme.name));
+        if (scheme.secure)
+            WKContextRegisterURLSchemeAsSecure(context, wkScheme.get());
+    }
+    (void)pageConf;
+#else
     for (const FixedScheme& scheme : kExtensionSchemes) {
         auto wkScheme = adoptWK(WKStringCreateWithUTF8CString(scheme.name));
         if (scheme.secure)
@@ -270,6 +294,7 @@ void registerExtensionSchemeHandlers(WKContextRef context, WKPageConfigurationRe
         WKPageConfigurationSetURLSchemeHandlerForURLScheme(
             pageConf, wkScheme.get(), extensionSchemeStart, nullptr, nullptr);
     }
+#endif
 }
 
 } // namespace orion

@@ -17,7 +17,7 @@ struct RegistryProfile {
     int64_t id = 0;
     std::string name;
     std::string icon;
-    std::string engine = "webkit";  // "webkit" | "blink"
+    std::string engine = "blink";  // "webkit" | "blink"
     double seq_num = 0.0;
     bool is_default = false;
     bool show_in_address_bar = true;
@@ -57,6 +57,12 @@ public:
     int64_t create_profile(const std::string& name, const std::string& icon,
         const std::string& engine);
     bool update_profile(const RegistryProfile& profile);
+    // Every installation has a Blink profile (Saturn icon, the default on a
+    // fresh install) and a WebKit profile (rocket icon). Runs once per
+    // orion.db (meta key "engine_profiles"): it adds the profile an engine
+    // lacks and gives an untouched "Default" Blink profile the new name and
+    // icon; a profile the user deletes or renames later stays that way.
+    bool ensure_engine_profiles();
     bool set_default_profile(int64_t id);
     // Places `id` before `next_id` in seq_num order (next_id 0 = move to end).
     bool move_profile(int64_t id, int64_t next_id);

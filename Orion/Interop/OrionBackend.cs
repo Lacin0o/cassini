@@ -428,10 +428,13 @@ namespace Orion
             public static extern void PumpCefMessageLoop();
 
             [DllImport(OrionDll)]
-            public static extern Win32.HWND CreateOrionWindow(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId);
+            public static extern Win32.HWND CreateOrionWindow(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId, sbyte isPrivate);
 
             [DllImport(OrionDll)]
-            public static extern Win32.HWND CreateOrionWindowWithUrl(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId, [MarshalAs(UnmanagedType.LPUTF8Str)] string url);
+            public static extern Win32.HWND CreateOrionWindowWithUrl(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId, [MarshalAs(UnmanagedType.LPUTF8Str)] string url, sbyte isPrivate);
+
+            [DllImport(OrionDll)]
+            public static extern void EndPrivateBrowsingSession();
 
             [DllImport(OrionDll)]
             public static extern void SetCreatePopupCallback(CreatePopupCallback cb);
@@ -702,7 +705,7 @@ namespace Orion
             public static extern long GetSharedPinnedTabsWindowId(long profileId);
 
             [DllImport(OrionDll, EntryPoint = "CreateOrionWindowEntry")]
-            public static extern long CreateWindow(long profileId, sbyte isTabGroup, sbyte hasUiWindow);
+            public static extern long CreateWindow(long profileId, sbyte isTabGroup, sbyte hasUiWindow, sbyte isPrivate);
 
             [DllImport(OrionDll)]
             public static extern void UpdateWindowSelectedTab(long windowId, long selectedTabId);
@@ -1105,6 +1108,12 @@ namespace Orion
         public static bool IsBlinkEngine { get; private set; }
 
         /// <summary>
+        /// True once LoadBrowserEngine has loaded the WebKit engine. Both
+        /// flags stay false before an engine is loaded.
+        /// </summary>
+        public static bool IsWebKitEngine { get; private set; }
+
+        /// <summary>
         /// Loads the engine plugin ("webkit" or "blink"). Call after
         /// InitOrionCore and before the first CreateOrionWindow; throws if the
         /// plugin fails to load or a different engine is already loaded.
@@ -1114,17 +1123,19 @@ namespace Orion
             string result = Dll.LoadBrowserEngine(engine);
             if (result != "OK")
                 throw new InvalidOperationException($"Failed to load browser engine '{engine}': {result}");
-            IsBlinkEngine = Dll.GetBrowserEngine() == 1;
+            int engineId = Dll.GetBrowserEngine();
+            IsBlinkEngine = engineId == 1;
+            IsWebKitEngine = engineId == 0;
         }
 
-        public static Win32.HWND CreateOrionWindow(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId)
+        public static Win32.HWND CreateOrionWindow(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId, bool isPrivate = false)
         {
-            return Dll.CreateOrionWindow(parentWindow, browserCallbacks, profileId);
+            return Dll.CreateOrionWindow(parentWindow, browserCallbacks, profileId, (sbyte)(isPrivate ? 1 : 0));
         }
 
-        public static Win32.HWND CreateOrionWindowWithUrl(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId, string url)
+        public static Win32.HWND CreateOrionWindowWithUrl(Win32.HWND parentWindow, BrowserCallbacks browserCallbacks, long profileId, string url, bool isPrivate = false)
         {
-            return Dll.CreateOrionWindowWithUrl(parentWindow, browserCallbacks, profileId, url);
+            return Dll.CreateOrionWindowWithUrl(parentWindow, browserCallbacks, profileId, url, (sbyte)(isPrivate ? 1 : 0));
         }
 
         // Holds strong references so the GC doesn't collect the delegates
@@ -1357,7 +1368,7 @@ namespace Orion
                     KeyboardShortcut = Marshal.PtrToStringUTF8(native.keyboard_shortcut) ?? "",
                     IsInternal = native.is_internal != 0,
                     IsDefault = native.is_default != 0,
-                    Engine = Marshal.PtrToStringUTF8(native.engine) ?? "webkit",
+                    Engine = Marshal.PtrToStringUTF8(native.engine) ?? "blink",
                 });
             }
             Dll.FreeProfiles(ptr);
@@ -1367,7 +1378,7 @@ namespace Orion
         // Registry mutations broadcast profiles-changed to the other profiles'
         // processes so their profile UIs refresh (mirrors macOS
         // OrionProfilesDidUpdate).
-        public static long CreateProfile(string name, string iconName, string engine = "webkit")
+        public static long CreateProfile(string name, string iconName, string engine = "blink")
         {
             long id = Dll.CreateProfile(name, iconName, engine);
             if (id != 0)
@@ -1689,12 +1700,19 @@ namespace Orion
 
         public static long GetSharedPinnedTabsWindowId(long profileId) => Dll.GetSharedPinnedTabsWindowId(profileId);
 
-        public static long CreateTabGroupEntry(long profileId, bool isTabGroup, bool hasUiWindow)
+        public static long CreateTabGroupEntry(long profileId, bool isTabGroup, bool hasUiWindow, bool isPrivate = false)
         {
             return Dll.CreateWindow(profileId,
                 (sbyte)(isTabGroup ? 1 : 0),
-                (sbyte)(hasUiWindow ? 1 : 0));
+                (sbyte)(hasUiWindow ? 1 : 0),
+                (sbyte)(isPrivate ? 1 : 0));
         }
+
+        /// <summary>
+        /// Ends the engine's in-memory private session; call when the last
+        /// private window has closed so the next one starts empty.
+        /// </summary>
+        public static void EndPrivateBrowsingSession() => Dll.EndPrivateBrowsingSession();
 
         public static void UpdateTabGroupSelectedTab(long tabGroupId, long selectedTabId) => Dll.UpdateWindowSelectedTab(tabGroupId, selectedTabId);
 

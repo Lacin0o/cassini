@@ -96,6 +96,9 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
+      <!-- 4286: the core's headers declare its globals dllimport (export.h),
+           but the core is linked in statically. -->
+      <AdditionalOptions>/IGNORE:4286 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;uv.lib;sqlite3.lib;zip.lib;zlibd.lib;pugixml.lib;reflectcpp.lib;yyjson.lib;libcurl_imp.lib;ssl.lib;crypto.lib;Crypt32.lib;Normaliz.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)vcpkg_installed\$(Platform)-windows\debug\lib;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
@@ -121,6 +124,9 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
+      <!-- 4286: the core's headers declare its globals dllimport (export.h),
+           but the core is linked in statically. -->
+      <AdditionalOptions>/IGNORE:4286 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;uv.lib;sqlite3.lib;zip.lib;zlib.lib;pugixml.lib;reflectcpp.lib;yyjson.lib;libcurl_imp.lib;ssl.lib;crypto.lib;Crypt32.lib;Normaliz.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)vcpkg_installed\$(Platform)-windows\lib;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>

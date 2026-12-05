@@ -68,6 +68,7 @@
     "skia": {
       "description": "Skia graphics backend",
       "dependencies": [
+        "expat",
         {
           "name": "harfbuzz",
           "default-features": false,

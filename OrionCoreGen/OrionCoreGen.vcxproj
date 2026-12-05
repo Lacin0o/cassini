@@ -67,9 +67,14 @@
   <ItemGroup>
     <_CoreGenInput Include="$(SolutionDir)external\orion-gtk\app\src\core_module\**\CMakeLists.txt"
                    Exclude="$(SolutionDir)external\orion-gtk\app\src\core_module\build\**" />
-    <_CoreGenInput Include="$(SolutionDir).git\modules\external\orion-gtk\HEAD" />
-    <_CoreGenInput Include="$(SolutionDir).git\modules\external\orion-gtk\refs\heads\**" />
+    <!-- The core's git metadata: under .git\modules for a submodule checkout,
+         in external\orion-gtk\.git for a plain clone (setup_orion_gtk_submodule.bat). -->
+    <_CoreGenInput Include="$(SolutionDir).git\modules\external\orion-gtk\HEAD" Condition="Exists('$(SolutionDir).git\modules\external\orion-gtk\HEAD')" />
+    <_CoreGenInput Include="$(SolutionDir).git\modules\external\orion-gtk\refs\heads\**" Condition="Exists('$(SolutionDir).git\modules\external\orion-gtk\HEAD')" />
     <_CoreGenInput Include="$(SolutionDir).git\modules\external\orion-gtk\packed-refs" Condition="Exists('$(SolutionDir).git\modules\external\orion-gtk\packed-refs')" />
+    <_CoreGenInput Include="$(SolutionDir)external\orion-gtk\.git\HEAD" Condition="Exists('$(SolutionDir)external\orion-gtk\.git\HEAD')" />
+    <_CoreGenInput Include="$(SolutionDir)external\orion-gtk\.git\refs\heads\**" Condition="Exists('$(SolutionDir)external\orion-gtk\.git\HEAD')" />
+    <_CoreGenInput Include="$(SolutionDir)external\orion-gtk\.git\packed-refs" Condition="Exists('$(SolutionDir)external\orion-gtk\.git\packed-refs')" />
   </ItemGroup>
   <ItemGroup>
     <CustomBuild Include="$(SolutionDir)noenv_update_core_module.bat">

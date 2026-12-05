@@ -16,16 +16,19 @@ namespace Orion
     /// </summary>
     public static class SearchEngines
     {
-        public const string DefaultUrlTemplate = "https://kagi.com/search?q=%s";
+        /// <summary>The engine a profile uses until its owner picks another.</summary>
+        public const SearchEngine Default = SearchEngine.google;
+
+        public const string DefaultUrlTemplate = "https://www.google.com/search?q=%s";
 
         private static readonly (SearchEngine Engine, SearchEngineInfo Info)[] Table =
         [
-            (SearchEngine.kagi, new("Kagi",
-                DefaultUrlTemplate,
-                "https://kagi.com/suggest?q=%s")),
             (SearchEngine.google, new("Google",
-                "https://www.google.com/search?q=%s",
+                DefaultUrlTemplate,
                 "https://suggestqueries.google.com/complete/search?client=firefox&q=%s")),
+            (SearchEngine.kagi, new("Kagi",
+                "https://kagi.com/search?q=%s",
+                "https://kagi.com/suggest?q=%s")),
             (SearchEngine.bing, new("Bing",
                 "https://www.bing.com/search?q=%s",
                 "https://api.bing.com/osjson.aspx?query=%s")),
@@ -67,8 +70,8 @@ namespace Orion
         public static readonly FrozenDictionary<SearchEngine, SearchEngineInfo> ByEngine =
             Table.ToFrozenDictionary(t => t.Engine, t => t.Info);
 
-        /// <summary>Falls back to Kagi for non-engine values (not_set, none).</summary>
+        /// <summary>Falls back to the default engine for non-engine values (not_set, none).</summary>
         public static SearchEngineInfo Get(SearchEngine engine) =>
-            ByEngine.GetValueOrDefault(engine, ByEngine[SearchEngine.kagi]);
+            ByEngine.GetValueOrDefault(engine, ByEngine[Default]);
     }
 }

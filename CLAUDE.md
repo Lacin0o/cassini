@@ -247,9 +247,23 @@ The solution uses configurations named by build type only — the browser engine
 
 `$(NativeConfiguration)` defaults to `$(Configuration)`; `Release-Packaged` maps to `Release` and `LocalDebug` to `Debug`. A separate `$(WkEngineConfiguration)` keeps `LocalDebug` for the WebKit plugin only. Both are used for the native ProjectReferences (`SetConfiguration`) and the `..\x64\<config>\` DLL copy items in Orion.csproj.
 
+## Branding: Cassini
+
+This fork ships as **Cassini**. Only user-visible names changed: the exe is `Cassini.exe` (`<AssemblyName>Cassini</AssemblyName>` in Orion.csproj), window titles, menus, About, dialogs and the installer say Cassini. Internal names stay as they are — the `Orion` namespace and project, `OrionBackend.dll`, the engine plugins, the `orion://` scheme, the single-instance mutex/pipe names and the data folder `%LOCALAPPDATA%\com.kagi.orion` (profiles must survive the rename). Elsewhere in this file and in docs, `Orion.exe` means `Cassini.exe`. Labels that point at Kagi's own services (Orion+, Orion Feedback, Orion User Guide, Orion Discord) keep their names.
+
+Icons (`Orion/Assets`): `cassini.ico` violet — exe, installer, Blink windows; `cassini-webkit.ico` turquoise — windows of a WebKit process; `cassini-private.ico` night — private windows. `Utils.SetOrionWindowIcon` picks the file by engine; `TaskbarIdentity` gives WebKit windows a per-profile AppUserModelID (with relaunch properties) so they get their own taskbar button, and private windows an unpinnable one of their own (otherwise Windows shows them under the violet button of the exe or its pinned shortcut). The SVG sources and renderer are outside the repo (design canvas "Cassini – ikona a varianty").
+
+## Private windows
+
+File → New Private Window (Ctrl+Shift+N), or "Cassini opens with: A new private window". `MainWindowViewModel.IsPrivate` drives it:
+- Engines: `createBrowserView(..., isPrivate)` puts the view in one shared in-memory session — CEF: an incognito `CefRequestContext` (empty `cache_path`, created at the first private view, waited on until `OnRequestContextInitialized`); WebKit: `WKWebsiteDataStoreCreateNonPersistentDataStore()` under the `<private>` profile-cache key. Popups inherit the opener's session. `EndPrivateBrowsingSession()` (called when the last private window closes) drops it so the next private window starts empty.
+- Data: the window's DB row is created with `is_private` (the core keeps it out of Recently Closed); no history, no Recently Closed tabs, no password-save prompt, no extensions, no pinning, no shared saved groups (a private window keeps its own). Its rows are deleted when it closes and swept by `MainWindow.CleanupBackendWindows` at every start and quit, in every app_opens_with mode.
+- UI: forced dark theme (`ThemeService.Register(root, forceDark)` — it does not push prefers-color-scheme), the Private badge in the title bar, the night icon, title suffix "Cassini Private".
+- Not covered yet: downloads started in a private window are still listed in Downloads.
+
 ## Dual Engine (WebKit / CEF)
 
-Orion supports two browser engines, selected at **runtime** per process. Every build produces one `Orion.exe`, the engine-free `OrionBackend.dll` facade, and both engine plugins:
+Orion supports two browser engines, selected at **runtime** per process. Every build produces one `Cassini.exe` (see Branding), the engine-free `OrionBackend.dll` facade, and both engine plugins:
 
 - **`engines\webkit\OrionEngineWK.dll`** — WebKit 2, plus the entire WebKit runtime (WebKit2.dll, helper exes, ANGLE, icu, `WebKit.resources\`)
 - **`engines\blink\OrionEngineB.dll`** — CEF/Blink, plus the CEF runtime (libcef.dll, paks, icudtl.dat, `locales\`, CEF's ANGLE)

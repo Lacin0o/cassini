@@ -42,7 +42,7 @@ namespace Orion
         /// starts.
         /// </summary>
         [ObservableProperty]
-        public partial string Engine { get; set; } = "webkit";
+        public partial string Engine { get; set; } = "blink";
 
         /// <summary>
         /// The text to display: ⬤ for colors, the emoji itself for emoji.

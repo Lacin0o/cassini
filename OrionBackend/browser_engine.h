@@ -26,7 +26,13 @@ public:
     virtual HANDLE getCefWakeupEventHandle() = 0;
     virtual void pumpCefMessageLoop() = 0;
 
-    virtual HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId, const char* initialUrl) = 0;
+    // isPrivate views share one in-memory session (cookies, cache, storage)
+    // that is never written to the profile; window.open popups inherit it.
+    virtual HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId,
+        const char* initialUrl, bool isPrivate) = 0;
+    // Drops the private session: the next private view starts empty. Views
+    // still open keep the session they have until they close.
+    virtual void endPrivateSession() = 0;
     virtual void destroyBrowserView(HWND hwnd) = 0;
     virtual void cleanBrowserEngine() = 0;
 

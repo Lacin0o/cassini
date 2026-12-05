@@ -78,10 +78,14 @@
     <VcpkgAutoLink>false</VcpkgAutoLink>
     <VcpkgInstalledDir>$(SolutionDir)vcpkg_installed\</VcpkgInstalledDir>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)' == 'Debug' or '$(Configuration)' == 'LocalDebug'">
+  <!-- vcpkg builds WebKit release-only (triplets/x64-windows.cmake), so Debug
+       links the release WebKit too. Only the C API crosses the DLL boundary,
+       so the CRT mismatch is harmless; VcpkgAutoLink is off, so no other
+       vcpkg library is linked. LocalDebug links its own WebKit build. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'LocalDebug'">
     <VcpkgConfiguration>Debug</VcpkgConfiguration>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' or '$(Configuration)' == 'Release'">
     <VcpkgConfiguration>Release</VcpkgConfiguration>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -94,14 +98,16 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;$(SolutionDir)OrionAdblock\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;WebKit2.lib;WebCore.lib;JavaScriptCore.lib;Crypt32.lib;Normaliz.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)vcpkg_installed\$(Platform)-windows\debug\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;WebKit2.lib;JavaScriptCore.lib;Crypt32.lib;Normaliz.lib;orion_adblock.lib;ntdll.lib;synchronization.lib;bcrypt.lib;urlmon.lib;wininet.lib;yyjson.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)vcpkg_installed\$(Platform)-windows\debug\lib;$(SolutionDir)OrionAdblock\target\release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- orion_adblock.lib is a release build (msvcrt); use the debug CRT throughout. -->
+      <IgnoreSpecificDefaultLibraries>msvcrt.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='LocalDebug|x64'">
@@ -114,14 +120,16 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)..\webkit\WebKitBuild\Debug\JavaScriptCore\Headers;$(SolutionDir)..\webkit\WebKitBuild\Debug\WebKit\Headers;$(SolutionDir)..\webkit\WebKitBuild\Debug\WebCore\PrivateHeaders;$(SolutionDir)..\webkit\WebKitBuild\Debug\WTF\Headers;$(SolutionDir)..\webkit\WebKitBuild\Debug\bmalloc\Headers;$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)..\webkit\WebKitBuild\Debug\JavaScriptCore\Headers;$(SolutionDir)..\webkit\WebKitBuild\Debug\WebKit\Headers;$(SolutionDir)..\webkit\WebKitBuild\Debug\WebCore\PrivateHeaders;$(SolutionDir)..\webkit\WebKitBuild\Debug\WTF\Headers;$(SolutionDir)..\webkit\WebKitBuild\Debug\bmalloc\Headers;$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;$(SolutionDir)OrionAdblock\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;WebKit2.lib;WebCore.lib;JavaScriptCore.lib;Crypt32.lib;Normaliz.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)..\webkit\WebKitBuild\Debug\lib;$(SolutionDir)vcpkg_installed\$(Platform)-windows\debug\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;WebKit2.lib;JavaScriptCore.lib;Crypt32.lib;Normaliz.lib;orion_adblock.lib;ntdll.lib;synchronization.lib;bcrypt.lib;urlmon.lib;wininet.lib;yyjson.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)..\webkit\WebKitBuild\Debug\lib;$(SolutionDir)vcpkg_installed\$(Platform)-windows\debug\lib;$(SolutionDir)OrionAdblock\target\release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- orion_adblock.lib is a release build (msvcrt); use the debug CRT throughout. -->
+      <IgnoreSpecificDefaultLibraries>msvcrt.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
     </Link>
     <PreBuildEvent>
       <Command>call $(SolutionDir)scripts\wk_local_build.py.cmd || exit /b 1</Command>
@@ -139,17 +147,18 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)external\orion-gtk\app\src;$(SolutionDir)external\orion-gtk\app\src\core_module\common;$(SolutionDir)external\orion-gtk\app\src\core_module;$(SolutionDir)external\orion-gtk\app\src\core_module\build;$(SolutionDir)external\orion-gtk\app\src\core_module\build\install\include;$(SolutionDir)external\orion-gtk\app\src\core_module\build\core_module;$(SolutionDir)vcpkg_installed\$(Platform)-windows\include;$(SolutionDir)OrionAdblock\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;WebKit2.lib;WebCore.lib;JavaScriptCore.lib;Crypt32.lib;Normaliz.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)vcpkg_installed\$(Platform)-windows\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;shlwapi.lib;Comctl32.lib;Dbghelp.lib;WebKit2.lib;JavaScriptCore.lib;Crypt32.lib;Normaliz.lib;orion_adblock.lib;ntdll.lib;synchronization.lib;bcrypt.lib;urlmon.lib;wininet.lib;yyjson.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)vcpkg_installed\$(Platform)-windows\lib;$(SolutionDir)OrionAdblock\target\release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="adblock.h" />
     <ClInclude Include="browser_engine.h" />
     <ClInclude Include="browser_engine_types.h" />
     <ClInclude Include="engine_impl.h" />
@@ -169,11 +178,13 @@
     <ClInclude Include="webkit\MiniBrowserReplace.h" />
     <ClInclude Include="webkit\WebKitBrowserWindow.h" />
     <ClInclude Include="webkit\WebkitCommon.h" />
+    <ClInclude Include="webkit\WKForkFeatures.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="$(SolutionDir)external\orion-gtk\app\src\window\orion_webview_tabview_widgets\scripts\autofill_scripts.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="adblock.cpp" />
     <ClCompile Include="extension_scheme_webkit.cpp" />
     <ClCompile Include="host_shim.cpp" />
     <ClCompile Include="pch.cpp">
@@ -182,6 +193,7 @@
     <ClCompile Include="script_bridge_webkit.cpp" />
     <ClCompile Include="webkit.cpp" />
     <ClCompile Include="webkit_engine_plugin.cpp" />
+    <ClCompile Include="webkit\AdblockBundle.cpp" />
     <ClCompile Include="webkit\Common.cpp" />
     <ClCompile Include="webkit\Common2.cpp" />
     <ClCompile Include="webkit\WebKitBrowserWindow.cpp" />
@@ -204,4 +216,14 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <!-- Ad blocking engine (OrionAdblock, Rust): built with cargo before the C++
+       sources. Always the release profile; its C API does not share CRT
+       state with the caller. Needs Rust (winget install Rustlang.Rustup). -->
+  <Target Name="BuildOrionAdblock" BeforeTargets="ClCompile">
+    <Exec Command="where cargo &gt;nul 2&gt;nul" IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CargoMissing" />
+    </Exec>
+    <Error Condition="'$(_CargoMissing)' != '0'" Text="Rust is not installed or not on PATH. Install it with: winget install --id Rustlang.Rustup -e  (then open a new terminal)." />
+    <Exec Command="cargo build --release --locked --manifest-path &quot;$(SolutionDir)OrionAdblock\Cargo.toml&quot;" />
+  </Target>
 </Project>

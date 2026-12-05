@@ -79,7 +79,7 @@ namespace Orion
                 {
                     string title = _isSyncImport ? "Import Complete" : "Export Complete";
                     string message = _isSyncImport
-                        ? "Import successful. Restart Orion to see imported windows and tabs."
+                        ? "Import successful. Restart Cassini to see imported windows and tabs."
                         : "Export successful.";
                     await PopupDialog.ShowMessageAsync(this, title, message);
                 }

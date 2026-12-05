@@ -589,7 +589,7 @@ namespace Orion
                 {
                     Windows.Security.Credentials.UI.UserConsentVerificationResult result =
                         await Windows.Security.Credentials.UI.UserConsentVerifier.RequestVerificationAsync(
-                            "Orion needs to verify your identity to show this password.");
+                            "Cassini needs to verify your identity to show this password.");
                     return result == Windows.Security.Credentials.UI.UserConsentVerificationResult.Verified;
                 }
             }

@@ -136,7 +136,7 @@
                                 Grid.Column="0"
                                 HorizontalAlignment="Right"
                                 VerticalAlignment="Center"
-                                Text="Orion opens with:" />
+                                Text="Cassini opens with:" />
                             <ComboBox
                                 x:Name="OrionOpensWithComboBox"
                                 Grid.Row="0"
@@ -238,7 +238,7 @@
                                 Grid.Column="1"
                                 SelectionChanged="RemoveDownloadItems_SelectionChanged">
                                 <ComboBoxItem Content="After one day" />
-                                <ComboBoxItem Content="When Orion quits" />
+                                <ComboBoxItem Content="When Cassini quits" />
                                 <ComboBoxItem Content="Upon successful download" />
                                 <ComboBoxItem Content="Manually" />
                             </ComboBox>
@@ -324,12 +324,12 @@
                                 Margin="0,6,0,0"
                                 HorizontalAlignment="Right"
                                 VerticalAlignment="Top"
-                                Text="Orion updates:" />
+                                Text="Cassini updates:" />
                             <StackPanel Grid.Row="10" Grid.Column="1">
                                 <CheckBox
                                     x:Name="AutoUpdateCheckBox"
                                     Checked="AutoUpdate_Changed"
-                                    Content="Automatically keep Orion up to date"
+                                    Content="Automatically keep Cassini up to date"
                                     Unchecked="AutoUpdate_Changed" />
                                 <CheckBox
                                     x:Name="ShowWarningBeforeQuittingCheckBox"
@@ -362,7 +362,7 @@
                                 <TextBlock
                                     x:Name="DefaultBrowserText"
                                     VerticalAlignment="Center"
-                                    Text="Orion is not your default browser." />
+                                    Text="Cassini is not your default browser." />
                                 <Button
                                     x:Name="SetDefaultBrowserButton"
                                     Click="SetDefaultBrowser_Click"
@@ -1185,7 +1185,7 @@
                                 Grid.Column="1"
                                 SelectedIndex="0"
                                 SelectionChanged="PasswordProvider_SelectionChanged">
-                                <ComboBoxItem Content="Orion keychain" />
+                                <ComboBoxItem Content="Cassini keychain" />
                             </ComboBox>
 
                             <!--  Row 1: Password Autofill  -->
@@ -1203,13 +1203,13 @@
                                 <CheckBox
                                     x:Name="OfferAutofillCheckBox"
                                     Checked="OfferAutofill_Changed"
-                                    Content="Offer to AutoFill passwords from Orion's Keychain"
+                                    Content="Offer to AutoFill passwords from Cassini's Keychain"
                                     IsChecked="True"
                                     Unchecked="OfferAutofill_Changed" />
                                 <CheckBox
                                     x:Name="OfferSavePasswordsCheckBox"
                                     Checked="OfferSavePasswords_Changed"
-                                    Content="Offer to save passwords to Orion's Keychain"
+                                    Content="Offer to save passwords to Cassini's Keychain"
                                     IsChecked="True"
                                     Unchecked="OfferSavePasswords_Changed" />
                                 <CheckBox
@@ -1327,7 +1327,7 @@
                                     Content="Disable History"
                                     Unchecked="DisableHistory_Changed" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="Reset Orion..." />
+                                    <Button Content="Reset Cassini..." />
                                     <Button Content="Manage Website Data..." />
                                 </StackPanel>
                             </StackPanel>
@@ -1888,10 +1888,10 @@
                     <TextBlock
                         FontSize="24"
                         FontWeight="Bold"
-                        Text="Orion Browser" />
+                        Text="Cassini" />
                     <TextBlock x:Name="AboutVersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="A WebKit-based browser for Windows" />
-                    <HyperlinkButton Content="Visit Website" NavigateUri="https://orionbrowser.com/" />
+                    <TextBlock Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="A Blink and WebKit browser for Windows" />
+                    <HyperlinkButton Content="Based on Orion by Kagi" NavigateUri="https://orionbrowser.com/" />
                 </StackPanel>
 
                 <!--  Profiles Content  -->

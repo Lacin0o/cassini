@@ -65,7 +65,7 @@ namespace Orion
             if (persisted == null)
                 return;
 
-            var window = new MainWindow(ViewModel.ActiveProfile, [persisted]);
+            var window = new MainWindow(ViewModel.ActiveProfile, [persisted], isPrivate: persisted.IsPrivate);
             window.Activate();
         }
 

@@ -1,0 +1,47 @@
+From b9d6529e2950659f45cb4b6ce08b3ed88ee33d3e Mon Sep 17 00:00:00 2001
+From: Orion patches <orion@localhost>
+Date: Fri, 4 Dec 2026 15:40:26 +0100
+Subject: [PATCH] [Win] Build content extensions
+
+Two gaps kept ENABLE_CONTENT_EXTENSIONS from building on Windows:
+
+- NetworkCache::Data has both a Vector<uint8_t>&& and a
+  Variant<Vector<uint8_t>, MappedFileData>&& constructor there, and a
+  span<const Latin1Character> converts to either. Convert with asBytes(), as
+  the 16-bit branch next to it already does.
+- ContentRuleListStore::defaultStorePath() had no Windows implementation.
+  Use ContentRuleLists in the local user-specific storage directory.
+---
+ Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp b/Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp
+index 4e1689ae..0557e5aa 100644
+--- a/Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp
++++ b/Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp
+@@ -94,6 +94,13 @@ static WTF::String resolvedStorePath(const WTF::String& storePath)
+     return realPath(storePath);
+ }
+ 
++#if PLATFORM(WIN)
++WTF::String ContentRuleListStore::defaultStorePath()
++{
++    return FileSystem::pathByAppendingComponent(FileSystem::localUserSpecificStorageDirectory(), "ContentRuleLists"_s);
++}
++#endif
++
+ ContentRuleListStore& ContentRuleListStore::defaultStoreSingleton()
+ {
+     static NeverDestroyed<Ref<ContentRuleListStore>> defaultStore = adoptRef(*new ContentRuleListStore);
+@@ -339,7 +346,7 @@ static std::expected<MappedData, std::error_code> compiledToFile(WTF::String&& j
+             writeToFile(sourceJSON.is8Bit());
+             m_sourceWritten += sizeof(bool);
+             if (sourceJSON.is8Bit()) {
+-                writeToFile(WebKit::NetworkCache::Data(sourceJSON.span8()));
++                writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span8())));
+                 m_sourceWritten += sourceJSON.length();
+             } else {
+                 writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span16())));
+-- 
+2.43.0
+

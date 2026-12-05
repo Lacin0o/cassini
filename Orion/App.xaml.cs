@@ -45,7 +45,7 @@ namespace Orion
             OrionBackend.SetupLogging();
         }
 
-        private const string DefaultBrowserEngine = "webkit";
+        private const string DefaultBrowserEngine = "blink";
 
         /// <summary>
         /// Loads the profile's engine (--engine= arg overrides); false means
@@ -71,8 +71,8 @@ namespace Orion
             catch (InvalidOperationException ex)
             {
                 OrionBackend.LogError(ex.Message);
-                ShowFatalStartupErrorAndExit("Orion failed to start",
-                    $"{ex.Message}\n\nReinstall Orion to repair the browser engine files.");
+                ShowFatalStartupErrorAndExit("Cassini failed to start",
+                    $"{ex.Message}\n\nReinstall Cassini to repair the browser engine files.");
                 return false;
             }
         }
@@ -85,7 +85,7 @@ namespace Orion
         private void ShowFatalStartupErrorAndExit(string title, string message)
         {
             var root = new Grid();
-            _window = new Window { Title = "Orion", Content = root };
+            _window = new Window { Title = "Cassini", Content = root };
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(600, 320));
             root.Loaded += async (_, _) =>
             {
@@ -223,8 +223,10 @@ namespace Orion
                 _window = RestoreProfileWindows(currentProfile);
             }
 
-            // Always ensure at least one window exists
-            _window ??= new MainWindow(currentProfile);
+            // Always ensure at least one window exists ("Cassini opens with:
+            // New private window" makes it a private one).
+            _window ??= new MainWindow(currentProfile,
+                isPrivate: appOpensWith == AppOpensWith.NewPrivateWindow);
             _window.Activate();
 
             // Reopen the other profiles that were open at the last Quit Orion
@@ -299,7 +301,7 @@ namespace Orion
         {
             var toRestore = new List<(Profile profile, OrionBackend.PersistedTabGroup group)>();
             foreach (OrionBackend.PersistedTabGroup g in OrionBackend.GetTabGroups(profile.Id)
-                .Where(g => g.IsTabGroup && g.HasUiWindow))
+                .Where(g => g.IsTabGroup && g.HasUiWindow && !g.IsPrivate))
             {
                 toRestore.Add((profile, g));
             }
@@ -516,7 +518,8 @@ namespace Orion
             int h = requestedHeight > 0 ? requestedHeight : 600;
             bool locationBar = wantLocationBar != 0;
 
-            var popup = new PopupWindow(w, h, locationBar);
+            bool fromPrivate = FindMainWindowByHwnd(originatingHwnd)?.ViewModel.IsPrivate == true;
+            var popup = new PopupWindow(w, h, locationBar, fromPrivate);
             popup.Content_.OriginatingMainHwnd = originatingHwnd;
             popup.Closed += (_, _) => popup.Content_.Cleanup();
             popup.Activate();

@@ -18,7 +18,10 @@ HANDLE getCefWakeupEventHandle();
 // Calls CefDoMessageLoopWork(). Must be called on the UI thread.
 void pumpCefMessageLoop();
 
-HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId, const char* initialUrl = nullptr);
+HWND createBrowserView(HWND parentHwnd, BrowserCallbacks callbacks, int64_t profileId,
+    const char* initialUrl = nullptr, bool isPrivate = false);
+// See BrowserEngine::endPrivateSession.
+void endPrivateSession();
 void destroyBrowserView(HWND hwnd);
 void cleanBrowserEngine();
 

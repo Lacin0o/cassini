@@ -30,6 +30,7 @@
 #include "utils.h"
 #include "generated/orion_version.h"
 
+#include "../adblock.h"
 #include "../extension_scheme_webkit.h"
 #include "../download_bridge.h"
 #include <shlobj.h>
@@ -40,6 +41,7 @@
 #include "Common.h"
 #include "Common2.h"
 #include "MiniBrowserLibResource.h"
+#include "WKForkFeatures.h"
 #include <WebKit/WKAuthenticationChallenge.h>
 #include <WebKit/WKAuthenticationDecisionListener.h>
 #include <WebKit/WKCertificateInfoCurl.h>
@@ -73,7 +75,9 @@
 #include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #include <WebKit/WKWebsiteDataStoreRef.h>
 #include <WebKit/WKWebsiteDataStoreRefCurl.h>
+#if ORION_WK_HAS_URL_SCHEME_HANDLER
 #include <WebKit/WKURLSchemeHandlerRef.h>
+#endif
 #include <WebKit/WKWindowFeaturesRef.h>
 #include <WebKit/WKUserContentControllerRef.h>
 #include <WebKit/WKUserScriptRef.h>
@@ -88,6 +92,20 @@
 #include <memory>
 #include <sstream>
 #include <vector>
+
+// Declared Content-Length of a response, or -1 if unknown.
+static int64_t expectedContentLength(WKURLResponseRef response)
+{
+#if ORION_WK_KAGI_FORK
+    return static_cast<int64_t>(WKURLResponseGetExpectedContentLength64(response));
+#else
+    // Stock WebKit only has the 32-bit getter; an unknown length (-1) arrives
+    // as UINT32_MAX, and lengths of 4 GB and more are truncated, so treat
+    // UINT32_MAX as unknown.
+    uint32_t length = WKURLResponseGetExpectedContentLength(response);
+    return length == UINT32_MAX ? -1 : static_cast<int64_t>(length);
+#endif
+}
 
 std::wstring createString(WKURLRef wkURL)
 {
@@ -142,9 +160,10 @@ WKPtr<WKURLRef> createWKURL(const std::wstring& str)
     return adoptWK(WKURLCreateWithUTF8CString(utf8.data()));
 }
 
+// The injected bundle is this DLL itself (WKBundleInitialize in
+// AdblockBundle.cpp), loaded into every web process.
 WKPtr<WKStringRef> injectedBundlePath()
 {
-    // The bundle ships next to this DLL (the engine directory), not the exe.
     HMODULE module = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         reinterpret_cast<LPCWSTR>(&injectedBundlePath), &module);
@@ -157,7 +176,6 @@ WKPtr<WKStringRef> injectedBundlePath()
             break;
         }
     }
-    path = std::filesystem::path(path).replace_filename("MiniBrowserInjectedBundle.dll");
     return createWKString(path);
 }
 
@@ -170,6 +188,17 @@ struct CachedWebKitProfile {
 static std::unordered_map<std::wstring, CachedWebKitProfile> s_profileCache;
 
 void clearWebKitProfileCache() { s_profileCache.clear(); }
+
+// Cache key of the private session's profile (cannot collide with a path).
+static const wchar_t* const kPrivateProfileKey = L"<private>";
+
+void endWebKitPrivateSession()
+{
+    // Open private pages keep their own references to the data store and
+    // context; the next private window gets a fresh, empty session.
+    if (s_profileCache.erase(kPrivateProfileKey))
+        orion::log_info("WebKit: private session ended");
+}
 
 // Minimum page font size in px; 0 = no minimum. WKPreferences changes
 // propagate to open pages, so applying to the cached profiles is live.
@@ -201,16 +230,19 @@ void setWebKitDefaultUserAgent(const std::wstring& userAgent)
     s_defaultUserAgent = userAgent;
 }
 
-static CachedWebKitProfile& getOrCreateProfile(const std::filesystem::path& profileDataPath)
+// isPrivate: an in-memory (non-persistent) data store shared by all private
+// views — cookies, cache and site storage never reach the profile on disk.
+static CachedWebKitProfile& getOrCreateProfile(const std::filesystem::path& profileDataPath, bool isPrivate)
 {
-    std::wstring key = profileDataPath.empty() ? L"" : profileDataPath.wstring();
+    std::wstring key = isPrivate ? kPrivateProfileKey
+        : profileDataPath.empty() ? L"" : profileDataPath.wstring();
     auto it = s_profileCache.find(key);
     if (it != s_profileCache.end())
         return it->second;
 
     auto websiteDataStoreConf = adoptWK(WKWebsiteDataStoreConfigurationCreate());
 
-    if (!profileDataPath.empty()) {
+    if (!profileDataPath.empty() && !isPrivate) {
         auto setDir = [&](auto setter, const wchar_t* subdir) {
             auto dir = (profileDataPath / subdir).wstring();
             auto wkStr = adoptWK(WKStringCreateWithUTF8CString(narrow(dir).c_str()));
@@ -230,11 +262,30 @@ static CachedWebKitProfile& getOrCreateProfile(const std::filesystem::path& prof
     }
 
     CachedWebKitProfile profile;
-    profile.dataStore = adoptWK(WKWebsiteDataStoreCreateWithConfiguration(websiteDataStoreConf.get()));
+    if (isPrivate) {
+        profile.dataStore = adoptWK(WKWebsiteDataStoreCreateNonPersistentDataStore());
+        orion::log_info("WebKit: private session started");
+    } else {
+        profile.dataStore = adoptWK(WKWebsiteDataStoreCreateWithConfiguration(websiteDataStoreConf.get()));
+    }
 
     auto contextConf = adoptWK(WKContextConfigurationCreate());
     WKContextConfigurationSetInjectedBundlePath(contextConf.get(), injectedBundlePath().get());
     profile.context = adoptWK(WKContextCreateWithConfiguration(contextConf.get()));
+
+    // Ad blocking (adblock.h): this process keeps the lists and the saved
+    // engine current; the injected bundle loads that engine in each web
+    // process and logs to adblock-webkit.log.
+    static const bool adblockStarted = [] {
+        std::error_code ec;
+        std::filesystem::remove(orion::adblock::logPathNextToExecutable(L"adblock-webkit.log"), ec);
+        orion::adblock::start(orion::adblock::defaultDataDir(), orion::adblock::logPathNextToExecutable(L"adblock.log"), false);
+        return true;
+    }();
+    (void)adblockStarted;
+    std::wstring bundleData = orion::adblock::defaultDataDir().wstring() + L"\n"
+        + orion::adblock::logPathNextToExecutable(L"adblock-webkit.log").wstring();
+    WKContextSetInitializationUserDataForInjectedBundle(profile.context.get(), createWKString(bundleData).get());
 
     profile.preferences = adoptWK(WKPreferencesCreate());
     WKPreferencesSetMediaCapabilitiesEnabled(profile.preferences.get(), false);
@@ -258,7 +309,7 @@ static CachedWebKitProfile& getOrCreateProfile(const std::filesystem::path& prof
     return inserted->second;
 }
 
-#ifdef _DEBUG
+#if defined(_DEBUG) && ORION_WK_HAS_URL_SCHEME_HANDLER
 static std::string getOrionVersionString()
 {
     return ORION_VERSION;
@@ -274,13 +325,13 @@ static void orionDebugSchemeStart(WKPageConfigurationRef, WKURLSchemeTaskRef tas
         auto version = getOrionVersionString();
         body =
             "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-            "<title>Orion Debug Info</title>"
+            "<title>Cassini Debug Info</title>"
             "<style>"
             "body{font-family:system-ui,sans-serif;max-width:600px;margin:40px auto;"
             "color:#e0e0e0;background:#1a1a2e}"
             "h1{color:#7eb8da}dt{font-weight:600;margin-top:12px}dd{margin:2px 0 0 0;color:#b0b0b0}"
             "</style></head><body>"
-            "<h1>Orion Debug Info</h1><dl>"
+            "<h1>Cassini Debug Info</h1><dl>"
             "<dt>Version</dt><dd>" + version + "</dd>"
             "<dt>Engine</dt><dd>WebKit</dd>"
             "<dt>Build</dt><dd>Debug</dd>"
@@ -303,19 +354,19 @@ static void registerDebugScheme(WKContextRef context, WKPageConfigurationRef pag
     WKPageConfigurationSetURLSchemeHandlerForURLScheme(
         pageConf, scheme.get(), orionDebugSchemeStart, nullptr, nullptr);
 }
-#endif // _DEBUG
+#endif // _DEBUG && ORION_WK_HAS_URL_SCHEME_HANDLER
 
 std::shared_ptr<BrowserWindow> WebKitBrowserWindow::create(BrowserWindowClient& client, HWND mainWnd, bool,
-    const std::filesystem::path& profileDataPath)
+    const std::filesystem::path& profileDataPath, bool isPrivate)
 {
-    auto& profile = getOrCreateProfile(profileDataPath);
+    auto& profile = getOrCreateProfile(profileDataPath, isPrivate);
 
     auto pageConf = adoptWK(WKPageConfigurationCreate());
     WKPageConfigurationSetWebsiteDataStore(pageConf.get(), profile.dataStore.get());
     WKPageConfigurationSetContext(pageConf.get(), profile.context.get());
     WKPageConfigurationSetPreferences(pageConf.get(), profile.preferences.get());
 
-#ifdef _DEBUG
+#if defined(_DEBUG) && ORION_WK_HAS_URL_SCHEME_HANDLER
     registerDebugScheme(profile.context.get(), pageConf.get());
 #endif
     orion::registerExtensionSchemeHandlers(profile.context.get(), pageConf.get());
@@ -426,6 +477,7 @@ WebKitBrowserWindow::WebKitBrowserWindow(BrowserWindowClient& client, WKPageConf
     navigationClient.decidePolicyForNavigationAction = decidePolicyForNavigationAction;
     navigationClient.decidePolicyForNavigationResponse = decidePolicyForNavigationResponse;
     navigationClient.didFinishNavigation = didFinishNavigation;
+    navigationClient.didCommitNavigation = didCommitNavigation;
     navigationClient.didFailProvisionalNavigation = didFailProvisionalNavigation;
     navigationClient.webProcessDidTerminate = webProcessDidTerminate;
     navigationClient.didReceiveAuthenticationChallenge = didReceiveAuthenticationChallenge;
@@ -459,7 +511,8 @@ WebKitBrowserWindow::WebKitBrowserWindow(BrowserWindowClient& client, WKPageConf
 
     // Element fullscreen (requestFullscreen). WKPageSetFullScreenClient is a
     // kagi fork addition (upstream only has the ForTesting variant used by
-    // WebKitTestRunner).
+    // WebKitTestRunner, which takes the same client struct; stock builds use
+    // that one).
     WKPageFullScreenClientV0 fullScreenClient = { };
     fullScreenClient.base.version = 0;
     fullScreenClient.base.clientInfo = this;
@@ -467,7 +520,11 @@ WebKitBrowserWindow::WebKitBrowserWindow(BrowserWindowClient& client, WKPageConf
     fullScreenClient.beganEnterFullScreen = beganEnterFullScreen;
     fullScreenClient.exitFullScreen = exitFullScreen;
     fullScreenClient.beganExitFullScreen = beganExitFullScreen;
+#if ORION_WK_KAGI_FORK
     WKPageSetFullScreenClient(page, &fullScreenClient.base);
+#else
+    WKPageSetFullScreenClientForTesting(page, &fullScreenClient.base);
+#endif
 
     WKPageContextMenuClientV3 contextMenuClient = { };
     contextMenuClient.base.version = 3;
@@ -738,7 +795,12 @@ void WebKitBrowserWindow::closeInspector()
 
 void WebKitBrowserWindow::setUseDarkAppearance(bool useDarkAppearance)
 {
+    m_useDarkAppearance = useDarkAppearance;
+#if ORION_WK_KAGI_FORK
     WKViewSetUseDarkAppearance(m_view.get(), useDarkAppearance);
+#else
+    WKPageSetUseDarkAppearanceForTesting(WKViewGetPage(m_view.get()), useDarkAppearance);
+#endif
 #if ORION_HAS_WK_INSPECTOR_WIN
     WKInspectorSetUseDarkAppearance(WKPageGetInspector(WKViewGetPage(m_view.get())), useDarkAppearance);
 #endif
@@ -1037,13 +1099,19 @@ void WebKitBrowserWindow::extractFavicon(WKPageRef page, const void* clientInfo)
 }
 
 // ---------------------------------------------------------------------------
-// Tab snapshot capture — visible-viewport JPEG via the Kagi-fork
-// WKPageTakeSnapshotData C API; the bytes are delivered through the
+// Tab snapshot capture — visible-viewport JPEG via the WKPageTakeSnapshotData
+// C API (Kagi fork, or ports/webkit-win/patches); the bytes are delivered through the
 // client's snapshotTaken callback.
 // ---------------------------------------------------------------------------
 
 void WebKitBrowserWindow::takeSnapshot(int32_t maxPixelWidth)
 {
+#if !ORION_WK_HAS_SNAPSHOT_DATA
+    // No snapshot C API: report an empty snapshot so the caller does not wait
+    // for one.
+    (void)maxPixelWidth;
+    m_client.snapshotTaken(nullptr, 0);
+#else
     auto page = WKViewGetPage(m_view.get());
     // The context holds only a weak reference: the window (and its client)
     // may be destroyed before the async result arrives.
@@ -1062,11 +1130,34 @@ void WebKitBrowserWindow::takeSnapshot(int32_t maxPixelWidth)
             else
                 client.snapshotTaken(nullptr, 0);
         });
+#endif
 }
 
 void WebKitBrowserWindow::didFinishNavigation(WKPageRef page, WKNavigationRef, WKTypeRef, const void* clientInfo)
 {
     extractFavicon(page, clientInfo);
+}
+
+// Stock WebKit gives a new web process the view's appearance
+// (PageClient::effectiveAppearanceIsDark, always light on Windows), not the
+// ForTesting override, and a cross-site navigation usually moves the page to
+// a new process. Reapply the override once the new document commits; pages
+// such as YouTube follow the prefers-color-scheme change.
+void WebKitBrowserWindow::didCommitNavigation(WKPageRef page, WKNavigationRef, WKTypeRef, const void* clientInfo)
+{
+#if ORION_WK_KAGI_FORK
+    (void)page;
+    (void)clientInfo;
+#else
+    if (toWebKitBrowserWindow(clientInfo).m_useDarkAppearance)
+        WKPageSetUseDarkAppearanceForTesting(page, true);
+#endif
+}
+
+void WebKitBrowserWindow::forceRepaint()
+{
+    if (WKPageRef page = pageRef())
+        WKPageForceRepaint(page, nullptr, [](WKErrorRef, void*) { });
 }
 
 void WebKitBrowserWindow::faviconScriptCompleted(WKTypeRef result, WKErrorRef error, void* context)
@@ -1096,6 +1187,11 @@ static bool linkClickOpenDisposition(WKNavigationActionRef navigationAction, int
     if (WKNavigationActionShouldPerformDownload(navigationAction))
         return false;
 
+#if !ORION_WK_HAS_NAVIGATION_MODIFIERS
+    // This WebKit does not expose the click's modifiers or mouse button.
+    (void)disposition;
+    return false;
+#else
     WKEventModifiers modifiers = WKNavigationActionGetModifiers(navigationAction);
     WKEventMouseButton button = WKNavigationActionGetMouseButton(navigationAction);
     bool ctrl = modifiers & kWKEventModifiersControlKey;
@@ -1110,6 +1206,7 @@ static bool linkClickOpenDisposition(WKNavigationActionRef navigationAction, int
         return true;
     }
     return false;
+#endif
 }
 
 // Sends a diverted navigation's URL to C# to open per `disposition`.
@@ -1189,7 +1286,7 @@ void WebKitBrowserWindow::decidePolicyForNavigationResponse(WKPageRef, WKNavigat
     //     empty-body download on a success status is left alone.
     auto statusCode = WKURLResponseHTTPStatusCode(response.get());
     bool emptyErrorBody = statusCode >= 400
-        && WKURLResponseGetExpectedContentLength64(response.get()) == 0;
+        && expectedContentLength(response.get()) == 0;
     if (WKNavigationResponseCanShowMIMEType(navigationResponse) || !isMainFrame
         || statusCode == 204 || statusCode == 0 || emptyErrorBody)
         WKFramePolicyListenerUse(listener);
@@ -1606,7 +1703,7 @@ WKStringRef WebKitBrowserWindow::downloadDecideDestinationWithResponse(WKDownloa
 
     bool askUser = bridgeShouldAskDownloadLocation(ctx->profileId);
 
-    int64_t contentLength = static_cast<int64_t>(WKURLResponseGetExpectedContentLength64(response));
+    int64_t contentLength = expectedContentLength(response);
 
     auto destPath = folderPath + L"\\" + filename;
 
@@ -1766,6 +1863,11 @@ WKPageRef WebKitBrowserWindow::createNewPage(WKPageRef, WKPageConfigurationRef p
     int32_t x = -1, y = -1;
     int8_t wantLocationBar = 1, wantResizable = 1;
 
+#if !ORION_WK_HAS_WINDOW_FEATURES
+    // This WebKit has no getters for window features, so there is no way to
+    // tell a sized window.open() popup from a target=_blank link: open as a tab.
+    wantsPopup = 0;
+#else
     if (windowFeaturesRef) {
         wantsPopup = WKWindowFeaturesGetWantsPopup(windowFeaturesRef) ? 1 : 0;
         double val;
@@ -1777,6 +1879,7 @@ WKPageRef WebKitBrowserWindow::createNewPage(WKPageRef, WKPageConfigurationRef p
         if (WKWindowFeaturesGetLocationBarVisible(windowFeaturesRef, &bval)) wantLocationBar = bval ? 1 : 0;
         if (WKWindowFeaturesGetResizable(windowFeaturesRef, &bval)) wantResizable = bval ? 1 : 0;
     }
+#endif
 
     HWND originatingHwnd = thisWindow.m_hMainWnd;
     int8_t userGesture =

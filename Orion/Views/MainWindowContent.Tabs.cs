@@ -171,16 +171,17 @@ namespace Orion
 
         /// <summary>
         /// Writes the current active tab's title to the parent Window's title bar.
-        /// Falls back to "Orion Browser" when no active tab or no title yet.
+        /// Falls back to "Cassini" when no active tab or no title yet.
         /// </summary>
         private void UpdateWindowTitle()
         {
             if (ParentWindow == null)
                 return;
             string? title = ViewModel.ActiveTab?.Title;
+            string app = ViewModel.IsPrivate ? "Cassini Private" : "Cassini";
             ParentWindow.Title = string.IsNullOrEmpty(title)
-                ? "Orion Browser"
-                : $"{title} — Orion Browser";
+                ? app
+                : $"{title} — {app}";
         }
 
         /// <summary>
@@ -224,7 +225,8 @@ namespace Orion
 
         private void OpenLinkInNewWindow(string url, string? title = null)
         {
-            var newWindow = new MainWindow(ViewModel.ActiveProfile);
+            // A link from a private window stays private.
+            var newWindow = new MainWindow(ViewModel.ActiveProfile, isPrivate: ViewModel.IsPrivate);
             newWindow.Activate();
             MainWindowViewModel vm = newWindow.MainWindowContent.ViewModel;
             // Replace the default blank tab created by the constructor
@@ -392,9 +394,14 @@ namespace Orion
 
             flyout.Items.Add(new MenuFlyoutSeparator());
 
-            var pin = new MenuFlyoutItem { Text = tab.IsPinned ? "Unpin Tab" : "Pin Tab" };
-            pin.Click += (s, e) => tab.IsPinned = !tab.IsPinned;
-            flyout.Items.Add(pin);
+            // Pinned tabs are shared by all of the profile's windows, so a
+            // private tab cannot be pinned.
+            if (!ViewModel.IsPrivate)
+            {
+                var pin = new MenuFlyoutItem { Text = tab.IsPinned ? "Unpin Tab" : "Pin Tab" };
+                pin.Click += (s, e) => tab.IsPinned = !tab.IsPinned;
+                flyout.Items.Add(pin);
+            }
 
             var reload = new MenuFlyoutItem { Text = "Reload Tab" };
             BrowserTabViewModel? tabVm = ViewModel.FindTabViewModel(tab);
@@ -541,11 +548,6 @@ namespace Orion
             }
         }
 
-
-        private void TabOverviewButton_Click(object sender, RoutedEventArgs e)
-        {
-            ToggleTabOverview();
-        }
 
         /// <summary>
         /// Opens a settings tab, or switches to an existing one.

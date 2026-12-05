@@ -71,8 +71,13 @@ namespace Orion
 
         /// <summary>
         /// Per-instance accessor for the current profile's shared saved groups.
+        /// A private window keeps its own, so its groups never reach the
+        /// profile's normal windows.
         /// </summary>
-        private ObservableCollection<TabGroup> SharedSavedGroupsForProfile => SharedSavedGroups(_profileId);
+        private ObservableCollection<TabGroup> SharedSavedGroupsForProfile
+            => IsPrivate ? PrivateSavedGroups : SharedSavedGroups(_profileId);
+
+        private ObservableCollection<TabGroup> PrivateSavedGroups { get; } = [];
 
         /// <summary>
         /// Resets shared state between unit tests.
@@ -86,6 +91,13 @@ namespace Orion
         private readonly Dictionary<BrowserTab, BrowserTabViewModel> _tabViewModels = [];
 
         private readonly long _profileId;
+
+        /// <summary>
+        /// A private window: its pages run in the engine's in-memory session,
+        /// nothing goes to history or Recently Closed, it shows no saved
+        /// groups or pinned tabs, and its tabs are deleted when it closes.
+        /// </summary>
+        public bool IsPrivate { get; }
 
         /// <summary>
         /// Factory for creating NativeWebView instances. Set by the View,
@@ -215,10 +227,11 @@ namespace Orion
                 "sidebar_page", (int)value, (int)SidebarPage.windows);
 
         public MainWindowViewModel(Profile profile,
-            List<OrionBackend.PersistedTabGroup>? persistedGroups = null)
+            List<OrionBackend.PersistedTabGroup>? persistedGroups = null, bool isPrivate = false)
         {
             ActiveProfile = profile;
             _profileId = profile.Id;
+            IsPrivate = isPrivate;
             TabGroups = [];
             TabGroups.CollectionChanged += OnTabGroupViewModelsCollectionChanged;
 
@@ -229,7 +242,7 @@ namespace Orion
             else
             {
                 // First run or no persisted state — create an unsaved window group + tab
-                long id = OrionBackend.CreateTabGroupEntry(_profileId,
+                long id = CreateGroupEntry(
                     isTabGroup: true, hasUiWindow: true);
                 _ = CreateTabGroupFromDb(id);
                 RestorePinnedTabs();
@@ -241,8 +254,16 @@ namespace Orion
             LoadSavedTabGroups();
 
             // React when other windows add/remove shared saved groups.
-            SharedSavedGroupsForProfile.CollectionChanged += OnSharedSavedGroupsChanged;
+            if (!IsPrivate)
+                SharedSavedGroupsForProfile.CollectionChanged += OnSharedSavedGroupsChanged;
         }
+
+        /// <summary>
+        /// Creates this window's DB row for a tab group; private windows mark
+        /// it private so the core keeps it out of Recently Closed.
+        /// </summary>
+        private long CreateGroupEntry(bool isTabGroup, bool hasUiWindow)
+            => OrionBackend.CreateTabGroupEntry(_profileId, isTabGroup, hasUiWindow, IsPrivate);
 
         private void RestoreTabGroups(List<OrionBackend.PersistedTabGroup> groups)
         {
@@ -254,7 +275,7 @@ namespace Orion
             // Ensure at least one group with one tab
             if (TabGroups.Count == 0)
             {
-                long id = OrionBackend.CreateTabGroupEntry(_profileId,
+                long id = CreateGroupEntry(
                     isTabGroup: true, hasUiWindow: true);
                 _ = CreateTabGroupFromDb(id);
                 _ = CreateNewTab(ResolveNewWindowUrl());
@@ -267,6 +288,8 @@ namespace Orion
 
         private void RestorePinnedTabs()
         {
+            // Pinned tabs are shared by all of the profile's windows.
+            if (IsPrivate) return;
             long pinnedWindowId = OrionBackend.GetSharedPinnedTabsWindowId(_profileId);
             if (pinnedWindowId == 0) return;
 
@@ -377,13 +400,15 @@ namespace Orion
         /// </summary>
         private void LoadSavedTabGroups()
         {
+            // Saved groups are shared by the profile's normal windows.
+            if (IsPrivate) return;
             _suppressSharedSync = true;
             try
             {
                 // Populate shared collection from DB for any saved groups not yet loaded
                 var sharedIds = new HashSet<long>(SharedSavedGroupsForProfile.Select(g => g.Id));
                 var dbSaved = OrionBackend.GetTabGroups(_profileId)
-                    .Where(g => !g.IsTabGroup && !sharedIds.Contains(g.Id))
+                    .Where(g => !g.IsTabGroup && !g.IsPrivate && !sharedIds.Contains(g.Id))
                     .ToList();
                 foreach (OrionBackend.PersistedTabGroup g in dbSaved)
                     _ = RestoreSingleGroup(g);
@@ -683,7 +708,7 @@ namespace Orion
             BrowserTab? previousActive = unsavedVm?.ActiveTab;
 
             // Create a new saved group in DB
-            long newId = OrionBackend.CreateTabGroupEntry(_profileId,
+            long newId = CreateGroupEntry(
                 isTabGroup: false, hasUiWindow: true);
             OrionBackend.UpdateTabGroupName(newId, name);
 
@@ -737,7 +762,7 @@ namespace Orion
         public TabGroupViewModel DuplicateTabGroup(TabGroup source)
         {
             string name = $"{source.Name} Copy";
-            long newId = OrionBackend.CreateTabGroupEntry(_profileId,
+            long newId = CreateGroupEntry(
                 isTabGroup: false, hasUiWindow: true);
             OrionBackend.UpdateTabGroupName(newId, name);
 
@@ -791,7 +816,7 @@ namespace Orion
         public TabGroupViewModel CreateTabGroup(bool forceEmpty = false)
         {
             string name = GenerateTabGroupName();
-            long id = OrionBackend.CreateTabGroupEntry(_profileId,
+            long id = CreateGroupEntry(
                 isTabGroup: false, hasUiWindow: true);
             OrionBackend.UpdateTabGroupName(id, name);
             TabGroupViewModel vm = CreateTabGroupFromDb(id, name, isSaved: true);
@@ -974,7 +999,7 @@ namespace Orion
                 OrionBackend.DeleteTabs([tab.Id]);
             }
 
-            if (!tab.IsPinned && !string.IsNullOrEmpty(tab.Url) && tab.Url != "about:blank")
+            if (!IsPrivate && !tab.IsPinned && !string.IsNullOrEmpty(tab.Url) && tab.Url != "about:blank")
                 OrionBackend.CreateRecentlyClosedTab(_profileId, tab.Title, tab.Url);
 
             DisposeTabViewModel(tab);
@@ -1279,7 +1304,7 @@ namespace Orion
             var persisted = new OrionBackend.PersistedTabGroup(
                 group.Id, _profileId, group.Name,
                 IsTabGroup: !group.IsSaved, SelectedTabId: vm.ActiveTab?.Id ?? 0, HasUiWindow: true,
-                IsPrivate: false, KeyboardShortcut: group.KeyboardShortcut);
+                IsPrivate: IsPrivate, KeyboardShortcut: group.KeyboardShortcut);
 
             // Saved groups are shared across all windows — don't remove from source.
             // Unsaved groups are moved: remove from this window.
@@ -1288,7 +1313,7 @@ namespace Orion
                 // If this is the last group, create a replacement before removing
                 if (TabGroups.Count <= 1)
                 {
-                    long id = OrionBackend.CreateTabGroupEntry(_profileId,
+                    long id = CreateGroupEntry(
                         isTabGroup: true, hasUiWindow: true);
                     _ = CreateTabGroupFromDb(id);
                     _ = CreateNewTab();
@@ -1402,7 +1427,7 @@ namespace Orion
         internal SearchEngineInfo GetSearchEngine()
         {
             var engine = (SearchEngine)OrionBackend.GetIntSetting(ActiveProfileId,
-                "settings::search::search_engine", "settings::search", "search_engine", (int)SearchEngine.kagi);
+                "settings::search::search_engine", "settings::search", "search_engine", (int)SearchEngines.Default);
             return SearchEngines.Get(engine);
         }
 
@@ -1468,11 +1493,12 @@ namespace Orion
             ResetSharedState();
 
             var groups = OrionBackend.GetTabGroups(_profileId)
-                .Where(g => g.HasUiWindow).ToList();
+                .Where(g => g.HasUiWindow && !g.IsPrivate).ToList();
             RestoreTabGroups(groups);
 
             LoadSavedTabGroups();
-            SharedSavedGroupsForProfile.CollectionChanged += OnSharedSavedGroupsChanged;
+            if (!IsPrivate)
+                SharedSavedGroupsForProfile.CollectionChanged += OnSharedSavedGroupsChanged;
         }
 
         internal void DestroyAllWebViews()

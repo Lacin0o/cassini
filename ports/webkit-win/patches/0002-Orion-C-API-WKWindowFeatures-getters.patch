@@ -1,0 +1,127 @@
+From 66dfabd15e7057aa974c512f4fdd3a8ece9497ba Mon Sep 17 00:00:00 2001
+From: Orion patches <orion@localhost>
+Date: Thu, 3 Dec 2026 20:12:31 +0100
+Subject: [PATCH 2/3] [Orion] C API: WKWindowFeatures getters
+
+Expose the window.open() features that API::WindowFeatures already holds:
+position, size, bar visibility, resizable, fullscreen, and whether the
+features ask for a popup. Orion uses them to open sized popups as windows
+and everything else as tabs.
+---
+ .../UIProcess/API/C/WKWindowFeaturesRef.cpp   | 75 +++++++++++++++++++
+ .../UIProcess/API/C/WKWindowFeaturesRef.h     | 16 ++++
+ 2 files changed, 91 insertions(+)
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.cpp b/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.cpp
+index e9338a66..5320b4cc 100644
+--- a/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.cpp
+@@ -33,3 +33,78 @@ WKTypeID WKWindowFeaturesGetTypeID()
+ {
+     return WebKit::toAPI(API::WindowFeatures::APIType);
+ }
++
++template<typename T, typename U>
++static bool getFeature(const std::optional<T>& feature, U* value)
++{
++    if (!feature)
++        return false;
++    if (value)
++        *value = static_cast<U>(*feature);
++    return true;
++}
++
++static const WebCore::WindowFeatures& features(WKWindowFeaturesRef featuresRef)
++{
++    return WebKit::toImpl(featuresRef)->windowFeatures();
++}
++
++bool WKWindowFeaturesGetWantsPopup(WKWindowFeaturesRef featuresRef)
++{
++    return features(featuresRef).wantsPopup();
++}
++
++bool WKWindowFeaturesGetX(WKWindowFeaturesRef featuresRef, double* value)
++{
++    return getFeature(features(featuresRef).x, value);
++}
++
++bool WKWindowFeaturesGetY(WKWindowFeaturesRef featuresRef, double* value)
++{
++    return getFeature(features(featuresRef).y, value);
++}
++
++bool WKWindowFeaturesGetWidth(WKWindowFeaturesRef featuresRef, double* value)
++{
++    return getFeature(features(featuresRef).width, value);
++}
++
++bool WKWindowFeaturesGetHeight(WKWindowFeaturesRef featuresRef, double* value)
++{
++    return getFeature(features(featuresRef).height, value);
++}
++
++bool WKWindowFeaturesGetMenuBarVisible(WKWindowFeaturesRef featuresRef, bool* value)
++{
++    return getFeature(features(featuresRef).menuBarVisible, value);
++}
++
++bool WKWindowFeaturesGetStatusBarVisible(WKWindowFeaturesRef featuresRef, bool* value)
++{
++    return getFeature(features(featuresRef).statusBarVisible, value);
++}
++
++bool WKWindowFeaturesGetToolBarVisible(WKWindowFeaturesRef featuresRef, bool* value)
++{
++    return getFeature(features(featuresRef).toolBarVisible, value);
++}
++
++bool WKWindowFeaturesGetLocationBarVisible(WKWindowFeaturesRef featuresRef, bool* value)
++{
++    return getFeature(features(featuresRef).locationBarVisible, value);
++}
++
++bool WKWindowFeaturesGetScrollbarsVisible(WKWindowFeaturesRef featuresRef, bool* value)
++{
++    return getFeature(features(featuresRef).scrollbarsVisible, value);
++}
++
++bool WKWindowFeaturesGetResizable(WKWindowFeaturesRef featuresRef, bool* value)
++{
++    return getFeature(features(featuresRef).resizable, value);
++}
++
++bool WKWindowFeaturesGetFullscreen(WKWindowFeaturesRef featuresRef, bool* value)
++{
++    return getFeature(features(featuresRef).fullscreen, value);
++}
+diff --git a/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.h b/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.h
+index 5dc94047..59c5cece 100644
+--- a/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.h
++++ b/Source/WebKit/UIProcess/API/C/WKWindowFeaturesRef.h
+@@ -34,6 +34,22 @@ extern "C" {
+ 
+ WK_EXPORT WKTypeID WKWindowFeaturesGetTypeID();
+ 
++/* Orion: the features passed to window.open(). Each getter returns false and
++   leaves *value unchanged when the feature was not specified. */
++#define WK_HAVE_WINDOW_FEATURES_GETTERS 1
++WK_EXPORT bool WKWindowFeaturesGetWantsPopup(WKWindowFeaturesRef features);
++WK_EXPORT bool WKWindowFeaturesGetX(WKWindowFeaturesRef features, double* value);
++WK_EXPORT bool WKWindowFeaturesGetY(WKWindowFeaturesRef features, double* value);
++WK_EXPORT bool WKWindowFeaturesGetWidth(WKWindowFeaturesRef features, double* value);
++WK_EXPORT bool WKWindowFeaturesGetHeight(WKWindowFeaturesRef features, double* value);
++WK_EXPORT bool WKWindowFeaturesGetMenuBarVisible(WKWindowFeaturesRef features, bool* value);
++WK_EXPORT bool WKWindowFeaturesGetStatusBarVisible(WKWindowFeaturesRef features, bool* value);
++WK_EXPORT bool WKWindowFeaturesGetToolBarVisible(WKWindowFeaturesRef features, bool* value);
++WK_EXPORT bool WKWindowFeaturesGetLocationBarVisible(WKWindowFeaturesRef features, bool* value);
++WK_EXPORT bool WKWindowFeaturesGetScrollbarsVisible(WKWindowFeaturesRef features, bool* value);
++WK_EXPORT bool WKWindowFeaturesGetResizable(WKWindowFeaturesRef features, bool* value);
++WK_EXPORT bool WKWindowFeaturesGetFullscreen(WKWindowFeaturesRef features, bool* value);
++
+ #ifdef __cplusplus
+ }
+ #endif
+-- 
+2.43.0
+

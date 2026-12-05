@@ -1,0 +1,35 @@
+From 8a1336bc3568188c7ac0bedfef4df3e445de18b1 Mon Sep 17 00:00:00 2001
+From: Orion patches <orion@localhost>
+Date: Fri, 4 Dec 2026 09:47:36 +0100
+Subject: [PATCH] [Orion] Let the embedder choose the MSVC runtime library
+
+OptionsMSVC.cmake forces the release CRT in every configuration, because
+Swift ships only a release-CRT swiftrt.obj. Orion builds Debug WebKit
+without Swift against vcpkg's debug libraries, which use the debug CRT, so
+linking fails on an _ITERATOR_DEBUG_LEVEL mismatch. Keep the release CRT as
+the default, but honor CMAKE_MSVC_RUNTIME_LIBRARY when it is already set.
+---
+ Source/cmake/OptionsMSVC.cmake | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/Source/cmake/OptionsMSVC.cmake b/Source/cmake/OptionsMSVC.cmake
+index 4b4d676b..48b1ee77 100644
+--- a/Source/cmake/OptionsMSVC.cmake
++++ b/Source/cmake/OptionsMSVC.cmake
+@@ -55,7 +55,12 @@ if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_NAME STREQUAL "Wind
+ endif ()
+ 
+ # Swift only ships a release-CRT swiftrt.obj: https://github.com/swiftlang/swift/issues/87468
+-set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
++# Orion: an embedder that builds Debug against debug-CRT dependencies (vcpkg's
++# debug libraries) sets CMAKE_MSVC_RUNTIME_LIBRARY itself; only force the
++# release CRT when nobody did.
++if (NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
++    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
++endif ()
+ 
+ # applocal looks in debug/bin for Debug builds, which release-only vcpkg doesn't have.
+ if (DEFINED VCPKG_TARGET_TRIPLET AND DEFINED _VCPKG_INSTALLED_DIR)
+-- 
+2.43.0
+

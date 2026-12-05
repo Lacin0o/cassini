@@ -49,7 +49,8 @@ namespace Orion
             new() { Glyph = "\xE734", Label = "Bookmark"      },
             new() { Glyph = "\xE710", Label = "New Tab"       },
             new() { Glyph = "\xE896", Label = "Downloads"     },
-            new() { Glyph = "\xF0E2", Label = "Tab Overview"  },
+            new() { Glyph = "\xE74C", Label = "Extensions"    },
+            new() { Glyph = "\xE700", Label = "Menu"          },
         ];
 
         public CustomizeToolbarControl() => InitializeComponent();

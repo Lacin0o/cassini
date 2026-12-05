@@ -20,8 +20,11 @@ namespace Orion
             var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
 
             // --- Orion ---
-            var orion = new MenuFlyoutSubItem { Text = "Orion" };
-            orion.Items.Add(new MenuFlyoutItem { Text = "About Orion..." });
+            var orion = new MenuFlyoutSubItem { Text = "Cassini" };
+            orion.Items.Add(new MenuFlyoutItem { Text = "New Private Window", KeyboardAcceleratorTextOverride = ShortcutText("NewPrivateWindow") });
+            ((MenuFlyoutItem)orion.Items[^1]).Click += (s, e) => _ = MainWindow.OpenPrivate(ViewModel.ActiveProfile);
+            orion.Items.Add(new MenuFlyoutSeparator());
+            orion.Items.Add(new MenuFlyoutItem { Text = "About Cassini..." });
             ((MenuFlyoutItem)orion.Items[^1]).Click += About_Click;
             orion.Items.Add(Disabled(new MenuFlyoutItem { Text = "Get Orion+" }));
             orion.Items.Add(new MenuFlyoutSeparator());
@@ -33,17 +36,17 @@ namespace Orion
             ((MenuFlyoutItem)orion.Items[^1]).Click += Settings_Click;
             orion.Items.Add(Disabled(new MenuFlyoutItem { Text = "Settings for This Website...", KeyboardAcceleratorTextOverride = "Ctrl+Alt+," }));
             orion.Items.Add(new MenuFlyoutSeparator());
-            orion.Items.Add(new MenuFlyoutItem { Text = "Reset Orion...", KeyboardAcceleratorTextOverride = "Shift+Ctrl+Backspace" });
+            orion.Items.Add(new MenuFlyoutItem { Text = "Reset Cassini...", KeyboardAcceleratorTextOverride = "Shift+Ctrl+Backspace" });
             ((MenuFlyoutItem)orion.Items[^1]).Click += (s, e) => ResetWindow.Show();
             var services = new MenuFlyoutSubItem { Text = "Services" };
             orion.Items.Add(services);
             orion.Items.Add(new MenuFlyoutSeparator());
             // not sure if we will be able to implement these window-management related things on windows
-            orion.Items.Add(Disabled(new MenuFlyoutItem { Text = "Hide Orion", KeyboardAcceleratorTextOverride = "Ctrl+H" }));
+            orion.Items.Add(Disabled(new MenuFlyoutItem { Text = "Hide Cassini", KeyboardAcceleratorTextOverride = "Ctrl+H" }));
             orion.Items.Add(Disabled(new MenuFlyoutItem { Text = "Hide Others", KeyboardAcceleratorTextOverride = "Ctrl+Alt+H" }));
             orion.Items.Add(Disabled(new MenuFlyoutItem { Text = "Show All" }));
             orion.Items.Add(new MenuFlyoutSeparator());
-            orion.Items.Add(new MenuFlyoutItem { Text = "Quit Orion", KeyboardAcceleratorTextOverride = ShortcutText("Exit") });
+            orion.Items.Add(new MenuFlyoutItem { Text = "Quit Cassini", KeyboardAcceleratorTextOverride = ShortcutText("Exit") });
             ((MenuFlyoutItem)orion.Items[^1]).Click += (s, e) => RequestExitAll(quitAllProfiles: true);
             menu.Items.Add(orion);
 
@@ -102,7 +105,8 @@ namespace Orion
             ((MenuFlyoutItem)file.Items[^1]).Click += NewTab_Click;
             file.Items.Add(new MenuFlyoutItem { Text = "New Window", KeyboardAcceleratorTextOverride = ShortcutText("NewWindow") });
             ((MenuFlyoutItem)file.Items[^1]).Click += NewWindow_Click;
-            file.Items.Add(Disabled(new MenuFlyoutItem { Text = "New Private Window", KeyboardAcceleratorTextOverride = "Ctrl+U" }));
+            file.Items.Add(new MenuFlyoutItem { Text = "New Private Window", KeyboardAcceleratorTextOverride = ShortcutText("NewPrivateWindow") });
+            ((MenuFlyoutItem)file.Items[^1]).Click += (s, e) => _ = MainWindow.OpenPrivate(ViewModel.ActiveProfile);
             file.Items.Add(Disabled(new MenuFlyoutItem { Text = "New Focus Window", KeyboardAcceleratorTextOverride = "Ctrl+U" }));
             file.Items.Add(new MenuFlyoutSeparator());
             file.Items.Add(Disabled(new MenuFlyoutItem { Text = "Open File...", KeyboardAcceleratorTextOverride = "Ctrl+O" }));
@@ -594,7 +598,7 @@ namespace Orion
 
             // --- Help ---
             var help = new MenuFlyoutSubItem { Text = "Help" };
-            help.Items.Add(Disabled(new MenuFlyoutItem { Text = "Orion Help" }));
+            help.Items.Add(Disabled(new MenuFlyoutItem { Text = "Cassini Help" }));
             help.Items.Add(Disabled(new MenuFlyoutItem { Text = "Troubleshoot Website Issues" }));
             help.Items.Add(new MenuFlyoutSeparator());
             help.Items.Add(Disabled(new MenuFlyoutItem { Text = "Orion Feedback" }));

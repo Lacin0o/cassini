@@ -19,7 +19,7 @@ def main() -> int:
     errors = []
 
     for rel in [
-        "Orion.exe",
+        "Cassini.exe",
         "OrionBackend.dll",
         "engines/webkit/OrionEngineWK.dll",
         "engines/webkit/WebKit2.dll",

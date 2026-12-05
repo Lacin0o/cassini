@@ -21,6 +21,10 @@ namespace Orion
         /// </summary>
         internal static Profile? PendingProfile;
         internal static List<OrionBackend.PersistedTabGroup>? PendingTabGroups;
+        internal static bool PendingIsPrivate;
+
+        /// <summary>A private window (see MainWindowViewModel.IsPrivate).</summary>
+        internal bool IsPrivate => MainContent.ViewModel.IsPrivate;
 
         internal MainWindowContent MainWindowContent => MainContent;
 
@@ -78,7 +82,7 @@ namespace Orion
 
             List<OrionBackend.PersistedTabGroup>? tabGroups = null;
             var persisted = OrionBackend.GetTabGroups(profile.Id)
-                .Where(g => g.IsTabGroup && !g.HasUiWindow).ToList();
+                .Where(g => g.IsTabGroup && !g.HasUiWindow && !g.IsPrivate).ToList();
             if (persisted.Count > 0)
                 tabGroups = persisted;
             var window = new MainWindow(profile, tabGroups);
@@ -86,14 +90,28 @@ namespace Orion
             return window;
         }
 
+        /// <summary>
+        /// Opens a new private window for this process's profile: pages run
+        /// in the engine's in-memory session and nothing is kept after it
+        /// closes. One profile per process, so it is always this profile.
+        /// </summary>
+        internal static MainWindow OpenPrivate(Profile profile)
+        {
+            var window = new MainWindow(profile, isPrivate: true);
+            window.Activate();
+            return window;
+        }
+
         public MainWindow(Profile? profile = null,
-            List<OrionBackend.PersistedTabGroup>? tabGroups = null)
+            List<OrionBackend.PersistedTabGroup>? tabGroups = null, bool isPrivate = false)
         {
             PendingProfile = profile;
             PendingTabGroups = tabGroups;
+            PendingIsPrivate = isPrivate;
             InitializeComponent(); // Creates MainContent, which reads pending fields
             PendingProfile = null;
             PendingTabGroups = null;
+            PendingIsPrivate = false;
 
             // Give the content a reference to this Window for native interop
             MainContent.ParentWindow = this;
@@ -101,7 +119,7 @@ namespace Orion
             // Set up custom title bar
             ExtendsContentIntoTitleBar = true;
             SetTitleBar(MainContent.TitleBarElement);
-            Utils.SetOrionWindowIcon(this);
+            Utils.SetOrionWindowIcon(this, IsPrivate);
             AltMenuBeepSuppressor.Attach(this);
 
             _allWindows.Add(this);
@@ -141,7 +159,26 @@ namespace Orion
 
             _ = _allWindows.Remove(this);
 
-            if (_isExiting || _allWindows.Count == 0)
+            if (IsPrivate)
+            {
+                // A private window leaves nothing behind, on quit too: saved
+                // groups made in it become unsaved so close_window deletes
+                // them (the core keeps private windows out of Recently Closed).
+                foreach (TabGroupViewModel vm in MainContent.ViewModel.TabGroups)
+                {
+                    if (vm.Model.IsSaved)
+                        OrionBackend.UpdateTabGroupIsTabGroup(vm.Model.Id, true);
+                    OrionBackend.DeleteTabGroup(vm.Model.Id);
+                }
+                MainContent.Cleanup();
+
+                // The last private window ends the private session, so the
+                // next one starts with no cookies or site data. (When no
+                // window remains, engine shutdown below drops it anyway.)
+                if (_allWindows.Count > 0 && !_allWindows.Any(w => w.IsPrivate))
+                    OrionBackend.EndPrivateBrowsingSession();
+            }
+            else if (_isExiting || _allWindows.Count == 0)
             {
                 // Full app exit or last window — preserve session for restore.
                 MainContent.Cleanup();
@@ -200,16 +237,25 @@ namespace Orion
         /// <summary>
         /// Cleans up persisted windows for a profile based on the startup setting:
         ///   new_window / new_private_window → delete unsaved tab groups, reset has_ui_window on saved
-        ///   all_non_private_windows         → delete private windows, reset has_ui_window on non-private
-        ///   all_windows                     → no cleanup (preserve everything)
+        ///   all_non_private_windows         → reset has_ui_window on saved groups
+        ///   all_windows                     → keep everything else
+        /// Private windows are deleted in every mode.
         /// </summary>
         internal static void CleanupBackendWindows(long profileId, AppOpensWith appOpensWith)
         {
-            if (appOpensWith == AppOpensWith.AllWindowsFromLastSession)
-                return;
-
             foreach (OrionBackend.PersistedTabGroup window in OrionBackend.GetTabGroups(profileId))
             {
+                // Private windows never outlive their session — this also
+                // sweeps up after a crash. Saved groups first become unsaved
+                // so close_window deletes them instead of keeping them.
+                if (window.IsPrivate)
+                {
+                    if (!window.IsTabGroup)
+                        OrionBackend.UpdateTabGroupIsTabGroup(window.Id, true);
+                    OrionBackend.DeleteTabGroup(window.Id);
+                    continue;
+                }
+
                 if (appOpensWith is AppOpensWith.NewWindow or AppOpensWith.NewPrivateWindow)
                 {
                     if (window.IsTabGroup)
@@ -219,9 +265,7 @@ namespace Orion
                 }
                 else if (appOpensWith == AppOpensWith.AllNonPrivateWindowsFromLastSession)
                 {
-                    if (window.IsPrivate)
-                        OrionBackend.DeleteTabGroup(window.Id);
-                    else if (!window.IsTabGroup && window.HasUiWindow)
+                    if (!window.IsTabGroup && window.HasUiWindow)
                         OrionBackend.UpdateTabGroupHasUiWindow(window.Id, false);
                 }
             }

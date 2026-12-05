@@ -9,7 +9,7 @@ namespace Orion
         public ResetWindow()
         {
             InitializeComponent();
-            Title = "Reset Orion";
+            Title = "Reset Cassini";
             AppWindow.Resize(new Windows.Graphics.SizeInt32(500, 700));
 
             ResetContent.ParentWindow = this;

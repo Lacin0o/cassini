@@ -7,7 +7,9 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RootNamespace>Orion</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\orion.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\cassini.ico</ApplicationIcon>
+    <AssemblyName>Cassini</AssemblyName>
+    <Product>Cassini</Product>
     <Platforms>x64</Platforms>
     <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
@@ -146,6 +148,13 @@
   <PropertyGroup Condition="'$(VcpkgConfiguration)' != 'Debug'">
     <VcpkgBinDir>..\vcpkg_installed\$(Platform)-windows\bin</VcpkgBinDir>
   </PropertyGroup>
+  <!-- engines\webkit\: WebKit is built release-only, so its runtime always
+       comes from the release bin dir; LocalDebug uses the debug one (its own
+       WebKit build links vcpkg's debug libraries). -->
+  <PropertyGroup>
+    <WebKitBinDir Condition="'$(Configuration)' == 'LocalDebug'">$(VcpkgBinDir)</WebKitBinDir>
+    <WebKitBinDir Condition="'$(Configuration)' != 'LocalDebug'">..\vcpkg_installed\$(Platform)-windows\bin</WebKitBinDir>
+  </PropertyGroup>
   <!-- vcpkg debug DLLs that carry a 'd' in the file name -->
   <PropertyGroup>
     <ZlibDllName Condition="'$(VcpkgConfiguration)' == 'Debug'">zlibd1.dll</ZlibDllName>
@@ -208,19 +217,19 @@
        processes), WebKit's helper exes, and WebKit.resources.
        WebCore.dll resolves WebKit.resources/ relative to its own directory. -->
   <ItemGroup>
-    <None Include="$(VcpkgBinDir)\*.dll">
+    <None Include="$(WebKitBinDir)\*.dll">
       <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <Link>engines\webkit\%(Filename)%(Extension)</Link>
       <Visible>false</Visible>
     </None>
-    <None Include="$(VcpkgBinDir)\WebKitWebProcess.exe;$(VcpkgBinDir)\WebKitNetworkProcess.exe;$(VcpkgBinDir)\WebKitGPUProcess.exe">
+    <None Include="$(WebKitBinDir)\WebKitWebProcess.exe;$(WebKitBinDir)\WebKitNetworkProcess.exe;$(WebKitBinDir)\WebKitGPUProcess.exe">
       <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <Link>engines\webkit\%(Filename)%(Extension)</Link>
       <Visible>false</Visible>
     </None>
-    <None Include="$(VcpkgBinDir)\*.pdb">
+    <None Include="$(WebKitBinDir)\*.pdb">
       <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
       <CopyToPublishDirectory>Never</CopyToPublishDirectory>
       <Link>engines\webkit\%(Filename)%(Extension)</Link>
@@ -278,7 +287,28 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- DLLs -->
-    <None Include="$(CefSourceDir)libcef.dll;$(CefSourceDir)chrome_elf.dll;$(CefSourceDir)d3dcompiler_47.dll;$(CefSourceDir)dxcompiler.dll;$(CefSourceDir)dxil.dll;$(CefSourceDir)libEGL.dll;$(CefSourceDir)libGLESv2.dll;$(CefSourceDir)vk_swiftshader.dll;$(CefSourceDir)vulkan-1.dll">
+    <None Include="$(CefSourceDir)libcef.dll;$(CefSourceDir)chrome_elf.dll;$(CefSourceDir)d3dcompiler_47.dll;$(CefSourceDir)dxcompiler.dll;$(CefSourceDir)vk_swiftshader.dll;$(CefSourceDir)vulkan-1.dll">
+      <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>engines\blink\%(Filename)%(Extension)</Link>
+      <Visible>false</Visible>
+    </None>
+    <!-- Only in older CEF distributions: newer ones (158 and later) link ANGLE
+         (libEGL/libGLESv2) into libcef.dll and no longer ship dxil.dll.
+         Copied when present (same fix as the DoublOne-Studios fork). -->
+    <None Include="$(CefSourceDir)dxil.dll" Condition="Exists('$(CefSourceDir)dxil.dll')">
+      <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>engines\blink\%(Filename)%(Extension)</Link>
+      <Visible>false</Visible>
+    </None>
+    <None Include="$(CefSourceDir)libEGL.dll" Condition="Exists('$(CefSourceDir)libEGL.dll')">
+      <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <Link>engines\blink\%(Filename)%(Extension)</Link>
+      <Visible>false</Visible>
+    </None>
+    <None Include="$(CefSourceDir)libGLESv2.dll" Condition="Exists('$(CefSourceDir)libGLESv2.dll')">
       <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <Link>engines\blink\%(Filename)%(Extension)</Link>

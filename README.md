@@ -1,324 +1,156 @@
-# Orion for Windows
+<p align="center">
+  <img src="docs/assets/cassini-banner.png" alt="Cassini — a Windows browser with two engines, Blink and WebKit" width="100%">
+</p>
 
-Orion is a web browser for Windows built on two interchangeable browser
-engines: **WebKit** and **CEF (Chromium/Blink)**. The engine is chosen at
-runtime, not at build time. The app pairs a native Windows UI with a
-cross-platform core shared with Orion for Linux (the `orion-linux` module).
+<p align="center">
+  <a href="../../releases/latest"><img alt="Download for Windows 10 and 11" src="https://img.shields.io/badge/download-Windows%2010%20%2F%2011-7446E2?style=for-the-badge"></a>
+  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-2DD4BF?style=for-the-badge">
+  <img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-3B3486?style=for-the-badge">
+</p>
 
-This repository is the public archive of the Windows browser. See the
-[Public archive](#public-archive) section below.
+**Cassini** is a web browser for Windows that runs on two engines: **Blink**,
+the engine behind Chrome (through CEF), and **WebKit**, the engine behind
+Safari. Every profile chooses its own engine, so you can keep everyday
+browsing on Blink and open a profile on WebKit right next to it. Each engine
+gets its own window icon and taskbar button.
 
-## Public archive
+Cassini continues **Orion for Windows**, which Kagi open-sourced in October
+2026. It keeps Orion's native WinUI 3 interface and its shared core, and
+builds on them.
 
-Kagi ended development of Orion for Linux and Windows in October 2026 and
-open-sourced both so the community can carry them forward. This repository is
-that public release of the Windows browser. The planned Windows launch did not
-ship from Kagi; the code is here for the community to build on.
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/icon-blink.png" width="88" alt=""><br>
+      <b>Blink</b>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/icon-webkit.png" width="88" alt=""><br>
+      <b>WebKit</b>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/icon-private.png" width="88" alt=""><br>
+      <b>Private</b>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">Chromium's engine through CEF. The default for new
+    profiles, with the widest site compatibility.</td>
+    <td valign="top">Apple's engine, built for Windows. Plays YouTube and other
+    streaming video in HD through Windows Media Foundation, and runs a first
+    set of web extensions.</td>
+    <td valign="top">A window that forgets. Cookies, cache and site data live
+    in memory only, nothing goes to history, and all of it is gone when the
+    window closes.</td>
+  </tr>
+</table>
 
-Read the announcement for full details: [An Update on Orion for Linux and Windows](https://blog.kagi.com/update-orion-linux-windows)
+## New in Cassini 0.1
 
-The code is released under the Apache License 2.0. Bundled third-party
-components keep their own licenses.
+- **HD video on WebKit.** Media Source Extensions and HLS now play through
+  Windows Media Foundation, so YouTube plays in HD instead of stopping at
+  360p. Playback can still stutter on slower machines. The engine change is
+  [`ports/webkit-win/patches/0010-…`](ports/webkit-win/patches).
+- **Private windows** on both engines: **File → New Private Window** or
+  **Ctrl+Shift+N**.
+- **A cleaner toolbar.** The toolbar buttons sit next to the window controls,
+  the tab-overview button is gone (**Ctrl+Shift+O** still opens it), and the
+  address bar takes the freed space.
+- **Google is the default search engine.** Kagi, Bing, DuckDuckGo and others
+  are still in **Settings → Search**.
+- **Its own name and icons.** Blink windows are violet, WebKit profiles get
+  a turquoise taskbar button of their own, and private windows are night blue.
 
-Many core browsing features work, and several features expected of a
-production browser are still missing or partial. See
-[Browser features](#browser-features) for the current status.
+## Features
 
-## Architecture
+- **Tabs:** tab groups, a nested tab tree, pinned tabs, hover previews, tab
+  overview, compact tabs, and undo for closed tabs.
+- **Profiles:** as many as you like, each with its own data, engine, color and
+  icon, plus profile snapshots.
+- **Privacy:** built-in ad and tracker blocking on both engines (Brave's
+  adblock-rust with EasyList-style filter lists and uBlock Origin scriptlets),
+  tracking-prevention settings, per-site permissions and private windows.
+- **Library:** history, bookmarks and a bookmarks bar, a reading list and a
+  download manager.
+- **Passwords:** a password manager with autofill, encrypted with Windows
+  DPAPI, plus CSV import.
+- **Web:** find in page, developer tools, the built-in PDF viewer, pop-up
+  blocking and HTTP authentication.
+- **Look:** light and dark themes that follow Windows, and a customizable
+  toolbar.
 
-```
-┌─────────────────────────────────────────┐
-│  Orion (C# / WinUI 3)                   │
-│  MainWindow, ViewModels, Models         │
-│  Tab management, UI, MVVM               │
-└──────────────┬──────────────────────────┘
-               │ P/Invoke (OrionBackend.dll only)
-               ▼
-┌─────────────────────────────────────────┐
-│  OrionBackend.dll (C++, engine-free)    │
-│  exports.cpp + engine_loader            │
-│  + orion-linux core module (static)     │
-└──────┬───────────────────┬──────────────┘
-       │ LoadBrowserEngine │ (exactly one per process)
-       ▼                   ▼
-┌──────────────────┐ ┌──────────────────┐
-│ OrionEngineWK.dll│ │ OrionEngineB.dll │
-│ WebKit 2 (vcpkg) │ │ CEF (Blink)      │
-└──────────────────┘ └──────────────────┘
-```
+The full feature status inherited from Orion, with Cassini's changes marked,
+is in [docs/orion-for-windows.md](docs/orion-for-windows.md#browser-features).
 
-The app is composed of three primary layers:
+## Install
 
-- **`Orion/` — C# / WinUI 3 frontend.** The browser UI: windows, tabs,
-  settings, library, dialogs. It follows MVVM using
-  [CommunityToolkit.Mvvm](https://learn.microsoft.com/en-us/dotnet/communitytoolkit/mvvm/).
-  It talks to native code only through P/Invoke into `OrionBackend.dll`.
-- **`OrionBackend/` — C++ backend.** A thin, engine-free facade DLL
-  (`exports.cpp`) that the C# layer calls. It links the cross-platform
-  `orion-linux` core module statically and loads exactly one engine plugin at
-  runtime. The engine plugins (`OrionEngineWK.dll`, `OrionEngineB.dll`)
-  implement a common `BrowserEngine` interface and are loaded from
-  `engines\webkit\` or `engines\blink\`.
-- **`external/orion-gtk` — cross-platform core module.** Shared with Orion for
-  Linux. It owns the database, settings, profiles, history, bookmarks,
-  passwords, reading list, sync, and the WebExtensions runtime. It is built
-  with CMake and linked into the facade.
+1. Download `Cassini-Setup-0.1.0.exe` from
+   [Releases](../../releases/latest).
+2. Run it. It installs for your user account only and needs no administrator
+   rights.
+3. The installer is not code-signed yet, so Windows SmartScreen will say it
+   protected your PC. Click **More info → Run anyway**.
 
-### Key design points
+Cassini needs 64-bit Windows 10 (version 1809 or later) or Windows 11. Your
+profiles, history and settings are kept in `%LOCALAPPDATA%\com.kagi.orion`
+(the folder name is inherited from Orion) and survive an uninstall.
 
-- **Dual engine, runtime selection.** Every build produces one `Orion.exe`, the
-  engine-free facade, and both engine plugins. The engine is picked at startup
-  from `--engine=webkit|blink` or the `browser_engine` setting (default
-  `webkit`). One process runs exactly one engine; switching takes effect on
-  relaunch.
-- **The engine seam.** Engine code never links the core directly. The facade
-  hands each plugin a versioned `HostServices` function table, and a shared
-  `host_shim.cpp` forwards logging, download, and profile-path calls through it.
-  Any new core symbol used from engine code fails to link, which keeps the
-  boundary clean.
-- **Process model.** On Windows, one browser process runs per profile. The
-  process that holds a profile's single-instance mutex owns that profile's
-  database and serves `open`/`quit`/notification requests from other
-  `Orion.exe` launches over a named pipe. The core module itself stays
-  profile-agnostic for Linux, where everything runs in one process.
-- **Run loop integration.** The core uses a libuv event loop. WinUI owns the UI
-  thread, so the loop is pumped from the UI thread (`TickOrionCore`) via a
-  watcher thread that waits on the core's wakeup event (and CEF's, under Blink).
-- **Generated wire structs.** The C#/C++ interop structs are generated by
-  `OrionCodeGen` from the core module's DTO definitions. `native_types.h` and
-  `NativeTypes.cs` are generated, not hand-written.
+## Build from source
 
-## Browser features
+First-time setup (Visual Studio, vcpkg, CEF, and a WebKit build that takes
+about 3.5 hours once) is described under
+[Development setup](docs/orion-for-windows.md#development-setup). Clone with
+`--recursive` for the submodules, then:
 
-The browser runs on either engine unless noted. "WebKit only" features do not
-work under the Blink/CEF engine.
-
-### Implemented
-
-**Tabs and windows**
-- Multiple windows, each with its own tab group
-- Open, close, reorder, and drag tabs; nested tab tree and tab groups
-- Pinned tabs (persisted per profile)
-- Tab hover previews and tab thumbnails
-- Tab overview (all-tabs grid)
-- Recently closed tabs and windows; reopen last closed; tab close undo/redo
-- Shared pinned-tabs across windows
-- Fullscreen mode (with optional always-show-toolbar)
-
-**Profiles**
-- Multiple profiles, each with its own data and engine data directory
-- Create, rename, recolor, and re-icon profiles in Settings
-- Per-profile keyboard shortcut to launch
-- Profile snapshots (take and restore)
-- Per-profile single-instance process model
-
-**Navigation**
-- Load, reload, reload-bypassing-cache, back, forward
-- Address-bar navigation with a configurable search engine (default Kagi)
-- Custom and per-site user agent
-- Minimum font size, JavaScript on/off
-- Custom error pages (DNS, SSL, timeout, etc.)
-- PDF viewing (engine built-in viewer)
-
-**History**
-- Visit recording and history menu grouped by day
-- History library with search and per-entry and bulk delete
-- Clear all history
-
-**Bookmarks**
-- Bookmark tree with folders (create, rename, move, delete)
-- Bookmarks bar (toggle)
-- Add bookmark and folder from the current page
-- Recently bookmarked menu
-
-**Reading list**
-- Add pages, mark read/unread, delete
-- Reading list library and sidebar
-
-**Downloads**
-- Download manager page (`orion://downloads`) with progress
-- Cancel and restart downloads
-- Download history and delete
-- Configurable download folder and "ask where to save"
-
-**Passwords and autofill**
-- Password manager UI in Settings (view, search, edit, delete)
-- Save-password prompt on form submit
-- Autofill of saved credentials into focused fields
-- "Never save for this site"
-- Import passwords from CSV
-- Credentials encrypted with Windows DPAPI
-
-**Web extensions (WebKit only, partial)**
-- Install `.xpi` / `.crx` packages and a popular-extensions catalog
-- Enable, disable, uninstall
-- `browser.storage`, `browser.alarms`, `browser.i18n`, `browser.notifications`
-- See [Limitations](#web-extension-limitations) below for what is missing
-
-**Web platform**
-- Find in page (find bar, next/previous)
-- Developer tools (WebKit Web Inspector)
-- HTTP basic/digest authentication prompts
-- Popup blocking
-- Context menus (page, link, image, media) with copy/open/save actions
-- Camera / microphone / screen-share permission prompts (Blink engine only)
-- Web notifications (WebKit engine only, Windows toast integration)
-
-**Appearance and settings**
-- Light/dark theme and system-following appearance
-- Per-site settings (reader mode, JavaScript, downloads, user agent)
-- Settings categories: General, Appearance, Browsing, Tabs, Search, Privacy,
-  Passwords, Websites, Extensions, Profiles, Sync, Advanced
-- Customizable toolbar
-
-**Privacy and data**
-- Cookie and tracking-prevention settings
-- Per-site permission controls
-- Profile data export and import (folder-based)
-
-### Not yet implemented
-
-These are features a user would expect from a production browser that are
-missing or only stubbed today. Many appear in the menu bar as disabled items.
-
-**Browsing modes**
-- Private / incognito windows (the data model supports them, but the "New
-  Private Window" command is disabled)
-- Focus / guest windows
-
-**Page tools**
-- Page zoom (the engine primitive exists, but it is not wired to the UI)
-- Printing on the WebKit engine (printing works on the Blink engine via the
-  page context menu; the main-menu Print item is disabled)
-- Spell-check and grammar checking
-- Page translation
-- Screenshots (page and full-page)
-- Browser-level picture-in-picture control (the menu item is disabled)
-- Reader mode (a per-site setting exists, but the reader view is not exposed)
-- "Install site as an app" / progressive web apps
-- Notes, page tweaks, QR codes, summarize-page
-
-**Import and export**
-- Bookmark export (the menu command is a stub)
-- Bookmark import from a bookmarks HTML file (disabled)
-- Password export to CSV (the menu command is a stub; import works)
-- "Export as PDF" (the dialog is a stub)
-
-**Address bar**
-- Address-bar search suggestions / autocomplete are not wired. The search
-  settings expose autocomplete options, but the address bar does not fetch or
-  show suggestions.
-
-**Permissions**
-- Geolocation permission prompts are not implemented.
-- Camera / microphone / screen-share prompts work only on the Blink engine; the
-  WebKit engine does not yet handle them.
-
-**Tab and window management**
-- Mute tab / mute other tabs
-- Duplicate tab, suspend tab, move tab to new window, merge all windows
-- Close window / close all windows / close tabs to the left (menu items)
-- Low Power Mode (dialog only, backend not wired)
-
-**Sync**
-- Cross-device cloud sync is not functional. The "Sync" settings page offers
-  local folder export/import of profile data and a cross-device toggle that is
-  not yet backed by a sync service.
-
-**Developer tools**
-- WebDriver / WebDriver BiDi automation is a design document only
-  (`docs_ai/webdriver_bidi_design.md`); no endpoint is implemented.
-- Standalone console/network/storage panels, inspect-element, responsive design
-  mode, and user-agent switching from the menu are disabled (the Web Inspector
-  itself is available).
-
-**Other**
-- "Set as default browser"
-- "Reset Orion" (the reset window does not yet perform the reset)
-- JavaScript dialogs (`alert` / `confirm` / `prompt`) are not routed on the
-  Blink engine
-- In-app update check
-- Profile create/delete from the menu (use Settings instead)
-- Notes, dictation, and macOS-style Edit-menu text services
-
-### Web extension limitations
-
-Extensions run only on the WebKit engine. Under Blink/CEF, the extension
-exports exist but there is no scheme handler or script bridge, so extensions do
-not function. Even on WebKit, the support is partial:
-
-- No content-script injection (manifest `content_scripts` is not applied).
-- No extension background pages or popup windows yet.
-- No extension toolbar buttons or badges.
-- `browser.tabs`, `browser.windows`, `browser.webNavigation`,
-  `browser.webRequest`, `browser.contextMenus`, and `browser.browserAction`
-  are dispatch stubs that do not settle.
-- `browser.runtime` messaging (ports, `sendMessage`) is not implemented.
-- A WebKit engine gap currently blocks loading custom-scheme URLs on Windows;
-  until it is fixed in the pinned WebKit, extension pages may not load.
-
-## Development setup
-
-### Install development tools
-
-Run `install_dev_tools.bat`. This installs Visual Studio 2026 Community with the
-correct workloads (from `.vsconfig`) and other native requirements (for
-example, gcloud for the binary build cache, so you do not have to build WebKit
-locally).
-
-After installation, check Google Cloud Storage bucket access:
-
-```
-gcloud auth login
-# test that bucket access works
-./scripts/gsutil.cmd ls gs://kagi-orion-windows-artifacts/
+```bat
+ci\build_release.cmd
+make_installer.bat
 ```
 
-### Initialize submodules
+The first command builds `Cassini.exe` into
+`Orion\bin\x64\Release\net10.0-windows10.0.26100.0\win-x64`. The second packs
+it into `installer\Output\Cassini-Setup-<version>.exe` with
+[Inno Setup](https://jrsoftware.org/isinfo.php).
 
-Run `setup_orion_gtk_submodule.bat`. This fetches `orion-linux` and its
-submodules (except WebKit) and generates the `orion-linux` projects for the Orion
-solution.
+## How it fits together
 
-Then configure the core module:
-
-```
-update_core_module.bat
-```
-
-Then open `Orion.slnx` in Visual Studio and build. Command-line builds:
-
-```
-ci\build_debug.cmd      # or build_release.cmd
-ci\unittest.cmd         # dotnet test UnitTest (Release, x64)
-```
-
-### WebKit
-
-WebKit is built via vcpkg. Source is fetched automatically during the build
-from a tarball that the `kagisearch/webkit` CI publishes to GCS for every
-orion-windows commit. Binaries are cached in GCS too, so most developers never
-build WebKit locally.
-
-To build and upload new WebKit binaries to the cache (for example, after
-updating the `REF` in `ports/webkit-win/portfile.cmake`), either build normally
-in Visual Studio, or run:
-
-```
-./vcpkg.cmd install
+```mermaid
+flowchart TB
+    UI["<b>Cassini.exe</b><br/>C# · WinUI 3<br/>windows, tabs, settings"]
+    CORE["<b>OrionBackend.dll</b><br/>C++ facade + the shared Orion core<br/>profiles · history · bookmarks · passwords · ad blocking"]
+    BLINK["<b>engines/blink</b><br/>CEF (Chromium / Blink)"]
+    WEBKIT["<b>engines/webkit</b><br/>WebKit + Media Foundation video"]
+    UI -- "P/Invoke" --> CORE
+    CORE -- "one engine per profile process" --> BLINK
+    CORE -- "one engine per profile process" --> WEBKIT
 ```
 
-Both approaches set `VCPKG_BINARY_SOURCES` to read and write the GCS bucket
-automatically.
+Every profile runs in its own process with exactly one engine loaded. The
+interface talks only to `OrionBackend.dll`, which loads the profile's engine
+plugin at startup. Inside the code the Orion names stay as they are
+(namespaces, `OrionBackend.dll`, the data folder), so changes from upstream
+remain easy to bring over.
 
-### CEF
+## Next up
 
-CEF is provisioned automatically by the `OrionCefSetup` project, which runs
-`cef.py.cmd setup`. The version and source are pinned in `vendor/CEF_VERSION`.
+- Smoother WebKit video, with hardware-decoded frames end to end
+- iCloud Passwords and other extensions on the Blink engine
+- A Slovak translation of the interface
+- A per-site switch for the ad blocker
+- Keeping downloads from private windows out of the Downloads list
 
-## Documentation
+## Pre testerov
 
-- `CLAUDE.md` — build system, architecture, and code-style guide for the repo.
-- `docs/` — manually edited documentation.
-- `docs_ai/` — generated/managed notes (architecture, web extensions, profile
-  storage, CEF performance, WebDriver design).
+Stiahni `Cassini-Setup-0.1.0.exe` z [Releases](../../releases/latest) a
+spusti ho. Inštalácia nepotrebuje administrátorské práva. Windows upozorní, že
+aplikáciu nepozná, lebo inštalátor zatiaľ nie je podpísaný: klikni na
+**Ďalšie informácie → Spustiť aj tak**. Súkromné okno otvoríš klávesmi
+**Ctrl+Shift+N**. Ak niečo nefunguje, napíš, čo si robil a na akej stránke.
+
+## Credits and license
+
+Cassini is based on [Orion for Windows](https://blog.kagi.com/update-orion-linux-windows)
+by Kagi, released under the [Apache License 2.0](LICENSE). Cassini is an
+independent community project and is not affiliated with or endorsed by Kagi.
+Cassini's own changes use the same license. Bundled third-party components,
+including Chromium/CEF and WebKit, keep their own licenses.

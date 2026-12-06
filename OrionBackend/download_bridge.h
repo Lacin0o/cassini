@@ -14,8 +14,11 @@ struct ActiveDownload {
     std::chrono::steady_clock::time_point last_progress_flush{};
 };
 
+// isPrivate: started from a private window. It is listed like any other until
+// the private session ends, then removed from the list (the file stays).
 int64_t bridgeCreateDownload(int64_t profileId, const std::string& name,
-    const std::string& path, const std::string& originUri, int64_t totalSize);
+    const std::string& path, const std::string& originUri, int64_t totalSize,
+    bool isPrivate = false);
 
 void bridgeUpdateDownloadProgress(int64_t downloadId, int64_t currentSize,
     int64_t totalSize);

@@ -859,12 +859,22 @@ extern "C" __declspec(dllexport) HWND CreateOrionWindowWithUrl(HWND parentWindow
     return engine->createBrowserView(parentWindow, browserCallbacks, profileId, url, isPrivate != 0);
 }
 
+extern "C" __declspec(dllexport) void DeleteDownloads(const int64_t* ids, int count);
+
+// Downloads started from private windows (bridgeCreateDownload), removed from
+// the list when the private session ends. Engine UI thread only.
+static std::vector<int64_t> g_private_download_ids;
+
 // Ends the private browsing session once the last private window has
-// closed: the next private window starts with no cookies, cache or storage.
+// closed: the next private window starts with no cookies, cache or storage,
+// and the session's downloads leave the Downloads list (their files stay).
 extern "C" __declspec(dllexport) void EndPrivateBrowsingSession()
 {
     if (BrowserEngine* engine = orionLoadedEngine())
         engine->endPrivateSession();
+    std::vector<int64_t> ids = std::exchange(g_private_download_ids, {});
+    if (!ids.empty())
+        DeleteDownloads(ids.data(), static_cast<int>(ids.size()));
 }
 
 // Popup/OpenURL callbacks (set once by C# during app init); engines read
@@ -3079,7 +3089,7 @@ void bridgeUpdateDownloadPath(int64_t downloadId, const std::string& name,
 }
 
 int64_t bridgeCreateDownload(int64_t profileId, const std::string& name,
-    const std::string& path, const std::string& originUri, int64_t totalSize)
+    const std::string& path, const std::string& originUri, int64_t totalSize, bool isPrivate)
 {
     if (!g_core_api || profileId == 0) return 0;
     orion::CreateDownloadQuery q;
@@ -3100,6 +3110,8 @@ int64_t bridgeCreateDownload(int64_t profileId, const std::string& name,
         done = true;
     });
     while (!done) orion::tls_run_loop()->pump();
+    if (isPrivate && result_id > 0)
+        g_private_download_ids.push_back(result_id);
     return result_id;
 }
 

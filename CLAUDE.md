@@ -259,7 +259,7 @@ File → New Private Window (Ctrl+Shift+N), or "Cassini opens with: A new privat
 - Engines: `createBrowserView(..., isPrivate)` puts the view in one shared in-memory session — CEF: an incognito `CefRequestContext` (empty `cache_path`, created at the first private view, waited on until `OnRequestContextInitialized`); WebKit: `WKWebsiteDataStoreCreateNonPersistentDataStore()` under the `<private>` profile-cache key. Popups inherit the opener's session. `EndPrivateBrowsingSession()` (called when the last private window closes) drops it so the next private window starts empty.
 - Data: the window's DB row is created with `is_private` (the core keeps it out of Recently Closed); no history, no Recently Closed tabs, no password-save prompt, no extensions, no pinning, no shared saved groups (a private window keeps its own). Its rows are deleted when it closes and swept by `MainWindow.CleanupBackendWindows` at every start and quit, in every app_opens_with mode.
 - UI: forced dark theme (`ThemeService.Register(root, forceDark)` — it does not push prefers-color-scheme), the Private badge in the title bar, the night icon, title suffix "Cassini Private".
-- Not covered yet: downloads started in a private window are still listed in Downloads.
+- Downloads: engines pass `isPrivate` to `bridgeCreateDownload` (CEF: the browser's request context is not global; WebKit: the page's data store is the private profile's). They are listed normally until `EndPrivateBrowsingSession`, which removes them from the list (files stay). After a crash they stay listed.
 
 ## Dual Engine (WebKit / CEF)
 

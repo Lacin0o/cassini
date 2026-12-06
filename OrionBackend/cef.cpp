@@ -448,6 +448,16 @@ public:
 static CefRefPtr<CefRequestContext> g_private_context;
 static CefRefPtr<PrivateContextHandler> g_private_context_handler;
 
+// A browser of the private session. Profile browsers use the global context;
+// private ones and their popups (which share their opener's) do not.
+static bool isPrivateBrowser(const CefRefPtr<CefBrowser>& browser)
+{
+    if (!browser)
+        return false;
+    CefRefPtr<CefRequestContext> context = browser->GetHost()->GetRequestContext();
+    return context && !context->IsGlobal();
+}
+
 // Process-default user agent (CefSettings.user_agent: User-Agent header and
 // navigator.userAgent for every view). Resolved from the profile's setting
 // by C# after LoadBrowserEngine; latched here because CEF initializes lazily
@@ -1248,7 +1258,7 @@ public:
 
 
     // CefDownloadHandler
-    bool OnBeforeDownload(CefRefPtr<CefBrowser> /*browser*/,
+    bool OnBeforeDownload(CefRefPtr<CefBrowser> browser,
                           CefRefPtr<CefDownloadItem> download_item,
                           const CefString& suggested_name,
                           CefRefPtr<CefBeforeDownloadCallback> callback) override
@@ -1294,7 +1304,7 @@ public:
 
         int64_t dbId = bridgeCreateDownload(
             m_entry->profileId, narrow(filename), narrow(destPath),
-            download_item->GetOriginalUrl().ToString(), totalSize);
+            download_item->GetOriginalUrl().ToString(), totalSize, isPrivateBrowser(browser));
         if (dbId > 0)
             m_cefDownloadMap[download_item->GetId()] = dbId;
 
@@ -1302,7 +1312,7 @@ public:
         return true;
     }
 
-    void OnDownloadUpdated(CefRefPtr<CefBrowser> /*browser*/,
+    void OnDownloadUpdated(CefRefPtr<CefBrowser> browser,
                            CefRefPtr<CefDownloadItem> download_item,
                            CefRefPtr<CefDownloadItemCallback> callback) override
     {
@@ -1320,7 +1330,7 @@ public:
             if (totalSize < 0) totalSize = 0;
             int64_t dbId = bridgeCreateDownload(
                 m_entry->profileId, filename, fullPath,
-                download_item->GetOriginalUrl().ToString(), totalSize);
+                download_item->GetOriginalUrl().ToString(), totalSize, isPrivateBrowser(browser));
             if (dbId <= 0)
                 return;
             m_cefDownloadMap[download_item->GetId()] = dbId;

@@ -121,6 +121,7 @@ namespace Orion
             SetTitleBar(MainContent.TitleBarElement);
             Utils.SetOrionWindowIcon(this, IsPrivate);
             AltMenuBeepSuppressor.Attach(this);
+            MaximizedClientAreaFix.Attach(this);
 
             _allWindows.Add(this);
             Closed += OnWindowClosed;
@@ -172,10 +173,11 @@ namespace Orion
                 }
                 MainContent.Cleanup();
 
-                // The last private window ends the private session, so the
-                // next one starts with no cookies or site data. (When no
-                // window remains, engine shutdown below drops it anyway.)
-                if (_allWindows.Count > 0 && !_allWindows.Any(w => w.IsPrivate))
+                // The last private window ends the private session: the next
+                // one starts with no cookies or site data, and the session's
+                // downloads leave the Downloads list. Also on quit, before
+                // the core shuts down below.
+                if (!_allWindows.Any(w => w.IsPrivate))
                     OrionBackend.EndPrivateBrowsingSession();
             }
             else if (_isExiting || _allWindows.Count == 0)

@@ -1650,8 +1650,18 @@ void WebKitBrowserWindow::downloadFromActiveContextMenu(const char* url)
 
 struct DownloadContext : ActiveDownload {
     int64_t profileId;
+    bool isPrivate { false };
     WKPtr<WKDownloadRef> downloadRef;
 };
+
+// A page of the private session: its data store is the private profile's.
+// Popups and window.open tabs share their opener's data store.
+static bool isPrivatePage(WKPageRef page)
+{
+    auto it = s_profileCache.find(kPrivateProfileKey);
+    return page && it != s_profileCache.end()
+        && WKPageGetWebsiteDataStore(page) == it->second.dataStore.get();
+}
 
 void WebKitBrowserWindow::setDownloadClient(WKDownloadRef download, const void* clientInfo)
 {
@@ -1659,6 +1669,7 @@ void WebKitBrowserWindow::setDownloadClient(WKDownloadRef download, const void* 
     auto* ctx = new DownloadContext();
     ctx->download_id = 0;
     ctx->profileId = thisWindow.client().profileId();
+    ctx->isPrivate = isPrivatePage(WKViewGetPage(thisWindow.m_view.get()));
     ctx->downloadRef = WKPtr<WKDownloadRef>(download);
 
     WKDownloadClientV0 client = { };
@@ -1767,7 +1778,7 @@ WKStringRef WebKitBrowserWindow::downloadDecideDestinationWithResponse(WKDownloa
     DeleteFileW(destPath.c_str());
 
     ctx->download_id = bridgeCreateDownload(
-        ctx->profileId, narrow(filename), narrow(destPath), originUri, contentLength);
+        ctx->profileId, narrow(filename), narrow(destPath), originUri, contentLength, ctx->isPrivate);
 
     if (ctx->download_id > 0) {
         WKPtr<WKDownloadRef> ref = ctx->downloadRef;

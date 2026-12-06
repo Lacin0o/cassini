@@ -336,11 +336,15 @@ namespace Orion
             List<ExtensionToolbarItem> actions = OrionBackend.GetExtensionToolbarItems(ViewModel.ActiveProfileId);
             foreach (ExtensionToolbarItem action in actions)
             {
+                // Borderless like the other toolbar buttons; only the menu
+                // button keeps the framed look.
                 var button = new Button
                 {
                     Width = 36,
                     Height = 36,
                     Margin = new Thickness(0, 0, 4, 0),
+                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    BorderThickness = new Thickness(0),
                 };
                 ToolTipService.SetToolTip(button, action.Title);
 

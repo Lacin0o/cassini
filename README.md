@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="../../releases/latest"><img alt="Download for Windows 10 and 11" src="https://img.shields.io/badge/download-Windows%2010%20%2F%2011-7446E2?style=for-the-badge"></a>
-  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-2DD4BF?style=for-the-badge">
+  <img alt="Version 0.1.1" src="https://img.shields.io/badge/version-0.1.1-2DD4BF?style=for-the-badge">
   <img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-3B3486?style=for-the-badge">
 </p>
 
@@ -49,10 +49,13 @@ builds on them.
 
 - **HD video on WebKit.** Media Source Extensions and HLS now play through
   Windows Media Foundation, so YouTube plays in HD instead of stopping at
-  360p. Playback can still stutter on slower machines. The engine change is
-  [`ports/webkit-win/patches/0010-…`](ports/webkit-win/patches).
-- **Private windows** on both engines: **File → New Private Window** or
-  **Ctrl+Shift+N**.
+  360p. AV1, VP9 and HEVC are used only where the graphics card decodes
+  them, so on older GPUs YouTube plays H.264 instead of decoding on the CPU,
+  and frames are copied out without making the page wait. The engine change
+  is [`ports/webkit-win/patches/0010-…`](ports/webkit-win/patches).
+- **Private windows** on both engines: **☰ → Cassini → New Private Window**
+  or **Ctrl+Shift+N**. Their downloads leave the Downloads list when the
+  last private window closes; the files stay.
 - **A cleaner toolbar.** The toolbar buttons sit next to the window controls,
   the tab-overview button is gone (**Ctrl+Shift+O** still opens it), and the
   address bar takes the freed space.
@@ -84,7 +87,7 @@ is in [docs/orion-for-windows.md](docs/orion-for-windows.md#browser-features).
 
 ## Install
 
-1. Download `Cassini-Setup-0.1.0.exe` from
+1. Download `Cassini-Setup-0.1.1.exe` from
    [Releases](../../releases/latest).
 2. Run it. It installs for your user account only and needs no administrator
    rights.
@@ -133,15 +136,14 @@ remain easy to bring over.
 
 ## Next up
 
-- Smoother WebKit video, with hardware-decoded frames end to end
+- WebKit video at 60 fps without a CPU copy of every frame
 - iCloud Passwords and other extensions on the Blink engine
 - A Slovak translation of the interface
 - A per-site switch for the ad blocker
-- Keeping downloads from private windows out of the Downloads list
 
 ## Pre testerov
 
-Stiahni `Cassini-Setup-0.1.0.exe` z [Releases](../../releases/latest) a
+Stiahni `Cassini-Setup-0.1.1.exe` z [Releases](../../releases/latest) a
 spusti ho. Inštalácia nepotrebuje administrátorské práva. Windows upozorní, že
 aplikáciu nepozná, lebo inštalátor zatiaľ nie je podpísaný: klikni na
 **Ďalšie informácie → Spustiť aj tak**. Súkromné okno otvoríš klávesmi

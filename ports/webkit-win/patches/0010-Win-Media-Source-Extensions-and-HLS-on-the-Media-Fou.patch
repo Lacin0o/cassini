@@ -21,13 +21,51 @@ MediaFoundation.
 
 Media Capabilities get a Windows factory that answers from the players.
 
+AV1, VP9 and HEVC are offered only when the GPU has a D3D11 video decoder
+profile for them. Without one Media Foundation decodes them on the CPU,
+which stutters at HD sizes; refused, YouTube and other sites choose H.264,
+which every GPU decodes.
+
+Frames are read back through two staging textures used in turn: each tick
+maps the copy issued on the tick before, which the GPU has finished, so the
+main thread does not wait for it. Frames reach the page one tick (16 ms)
+late; a frame wanted at once (the first one, after the page shows again)
+is read straight away.
+
 Two fixes let ENABLE_MEDIA_SOURCE build on Windows: MediaSource.cpp used the
 POSIX ssize_t, and MediaSourcePrivate exported a member of an exported
 class (an error with dllexport).
 
-The engine logs what it decided about each source to orion-media.log next
-to the web process executable.
+The engine logs what it decided about each source, which codecs the GPU
+decodes and, for the first minute of each video, where playback time goes
+(timer gaps, frame copy, readback and paint times, frames the engine
+dropped), to orion-media.log next to the web process executable.
 ---
+ .../Modules/mediasource/MediaSource.cpp       |    6 +-
+ Source/WebCore/PlatformWin.cmake              |    5 +
+ .../WebCore/platform/graphics/MediaPlayer.cpp |    6 +
+ .../platform/graphics/MediaPlayerEnums.h      |    3 +-
+ .../platform/graphics/MediaSourcePrivate.h    |    2 +-
+ .../platform/graphics/SourceBufferPrivate.h   |    9 +-
+ .../win/MediaPlayerPrivateMediaEngine.cpp     | 1394 +++++++++++++++++
+ .../win/MediaPlayerPrivateMediaEngine.h       |  225 +++
+ .../win/MediaPlayerPrivateMediaFoundation.cpp |   11 +-
+ .../win/MediaPlayerPrivateMediaFoundation.h   |    4 +
+ .../win/MediaSourcePrivateMediaEngine.cpp     |  168 ++
+ .../win/MediaSourcePrivateMediaEngine.h       |   93 ++
+ ...diaEngineConfigurationFactoryMediaEngine.h |   44 +
+ .../win/SourceBufferPrivateMediaEngine.cpp    |  435 +++++
+ .../win/SourceBufferPrivateMediaEngine.h      |  105 ++
+ ...latformMediaEngineConfigurationFactory.cpp |    7 +
+ 16 files changed, 2508 insertions(+), 9 deletions(-)
+ create mode 100644 Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp
+ create mode 100644 Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.h
+ create mode 100644 Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.cpp
+ create mode 100644 Source/WebCore/platform/graphics/win/MediaSourcePrivateMediaEngine.h
+ create mode 100644 Source/WebCore/platform/graphics/win/PlatformMediaEngineConfigurationFactoryMediaEngine.h
+ create mode 100644 Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.cpp
+ create mode 100644 Source/WebCore/platform/graphics/win/SourceBufferPrivateMediaEngine.h
+
 diff --git a/Source/WebCore/Modules/mediasource/MediaSource.cpp b/Source/WebCore/Modules/mediasource/MediaSource.cpp
 index 4965dc2e..26ef6135 100644
 --- a/Source/WebCore/Modules/mediasource/MediaSource.cpp
@@ -182,10 +220,10 @@ index 5c63d813..614449ac 100644
      void reenqueueMediaForTime(TrackBuffer&, TrackID, const MediaTime&, NeedsFlush = NeedsFlush::Yes);
 diff --git a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp
 new file mode 100644
-index 00000000..f12b5547
+index 00000000..5b80a7a0
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.cpp
-@@ -0,0 +1,1197 @@
+@@ -0,0 +1,1394 @@
 +/*
 + * Copyright (C) 2026 Orion for Windows contributors.
 + *
@@ -232,6 +270,7 @@ index 00000000..f12b5547
 +#include <mferror.h>
 +#include <share.h>
 +#include <wtf/MainThread.h>
++#include <wtf/MonotonicTime.h>
 +#include <wtf/NeverDestroyed.h>
 +#include <wtf/Lock.h>
 +#include <wtf/TZoneMallocInlines.h>
@@ -568,6 +607,66 @@ index 00000000..f12b5547
 +    return supported;
 +}
 +
++// The D3D11 decoder profiles of the codecs that are offered only with
++// hardware decoding (the same GUIDs as the DXVA modes).
++static constexpr GUID av1DecoderProfile0 { 0xb8be4ccb, 0xcf53, 0x46ba, { 0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a } };
++static constexpr GUID vp9DecoderProfile0 { 0x463707f8, 0xa1d0, 0x4585, { 0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e } };
++static constexpr GUID hevcDecoderMain { 0x5b11d51b, 0x2f4c, 0x4452, { 0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0 } };
++
++struct HardwareVideoDecoders {
++    bool av1 { false };
++    bool vp9 { false };
++    bool hevc { false };
++};
++
++// What the GPU decodes, from its D3D11 video decoder profiles. Media
++// Foundation's decoders use the GPU through DXVA when it can and fall back
++// to the CPU otherwise, so they say nothing about this themselves.
++static const HardwareVideoDecoders& hardwareVideoDecoders()
++{
++    static const HardwareVideoDecoders decoders = [] {
++        HardwareVideoDecoders result;
++        COMPtr<ID3D11Device> device;
++        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
++        COMPtr<ID3D11VideoDevice> videoDevice;
++        if (FAILED(hr) || FAILED(device->QueryInterface(IID_PPV_ARGS(&videoDevice)))) {
++            mediaEngineLog("hardware video decoders: no D3D11 video device (0x%08lx)", hr);
++            return result;
++        }
++        UINT count = videoDevice->GetVideoDecoderProfileCount();
++        for (UINT i = 0; i < count; ++i) {
++            GUID profile;
++            if (FAILED(videoDevice->GetVideoDecoderProfile(i, &profile)))
++                continue;
++            if (IsEqualGUID(profile, av1DecoderProfile0))
++                result.av1 = true;
++            else if (IsEqualGUID(profile, vp9DecoderProfile0))
++                result.vp9 = true;
++            else if (IsEqualGUID(profile, hevcDecoderMain))
++                result.hevc = true;
++        }
++        mediaEngineLog("hardware video decoders: AV1 %s, VP9 %s, HEVC %s",
++            result.av1 ? "yes" : "no", result.vp9 ? "yes" : "no", result.hevc ? "yes" : "no");
++        return result;
++    }();
++    return decoders;
++}
++
++// AV1, VP9 and HEVC are offered only when the GPU decodes them. Without it
++// Media Foundation decodes them on the CPU, which stutters at HD sizes on
++// most machines; refused, sites such as YouTube choose H.264, which every
++// GPU decodes.
++static bool isCodecDecodedInHardware(const String& codec)
++{
++    if (codec.startsWith("av01"_s))
++        return hardwareVideoDecoders().av1;
++    if (codec.startsWith("vp09"_s) || codec == "vp9"_s)
++        return hardwareVideoDecoders().vp9;
++    if (codec.startsWith("hev1"_s) || codec.startsWith("hvc1"_s))
++        return hardwareVideoDecoders().hevc;
++    return true;
++}
++
 +// Frames are copied out as 8-bit BGRA, which would flatten HDR video; the
 +// sites that offer it fall back to SDR formats when it is refused.
 +static bool isHighDynamicRangeCodec(const String& codec)
@@ -592,7 +691,7 @@ index 00000000..f12b5547
 +    Vector<String> codecs;
 +    for (auto& codec : contentType.codecs()) {
 +        String lowercase = codec.convertToASCIILowercase();
-+        if (isHighDynamicRangeCodec(lowercase))
++        if (isHighDynamicRangeCodec(lowercase) || !isCodecDecodedInHardware(lowercase))
 +            return { };
 +        codecs.append(WTF::move(lowercase));
 +    }
@@ -774,7 +873,9 @@ index 00000000..f12b5547
 +    m_engine = nullptr;
 +    m_notify = nullptr;
 +    m_extension = nullptr;
-+    m_stagingTexture = nullptr;
++    m_stagingTextures[0] = nullptr;
++    m_stagingTextures[1] = nullptr;
++    m_pendingStaging = -1;
 +    m_frameTexture = nullptr;
 +    m_textureWidth = 0;
 +    m_textureHeight = 0;
@@ -793,6 +894,8 @@ index 00000000..f12b5547
 +    m_hasVideo = false;
 +    m_hasAudio = false;
 +    m_naturalSize = { };
++    m_statistics = { };
++    m_statisticsLogsLeft = 12;
 +    if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
 +        seekPromise->reject(PlatformMediaError::Cancelled);
 +}
@@ -1088,12 +1191,29 @@ index 00000000..f12b5547
 +    return std::exchange(m_didLoadingProgress, false);
 +}
 +
++// Timing for the playback measurements (logFrameStatistics).
++static double nowInMilliseconds()
++{
++    return MonotonicTime::now().secondsSinceEpoch().milliseconds();
++}
++
++static void addSample(double sample, double& total, double& maximum)
++{
++    total += sample;
++    maximum = std::max(maximum, sample);
++}
++
 +void MediaPlayerPrivateMediaEngine::paint(GraphicsContext& context, const FloatRect& rect)
 +{
 +    if (context.paintingDisabled() || !m_currentFrame)
 +        return;
 +    IntSize size = m_currentFrame->size();
++    double paintStart = nowInMilliseconds();
 +    context.drawNativeImage(*m_currentFrame, rect, FloatRect(0, 0, size.width(), size.height()));
++    ++m_statistics.paints;
++    addSample(nowInMilliseconds() - paintStart, m_statistics.paintMs, m_statistics.maxPaintMs);
++    m_statistics.paintWidth = rect.width();
++    m_statistics.paintHeight = rect.height();
 +}
 +
 +RefPtr<NativeImage> MediaPlayerPrivateMediaEngine::nativeImageForCurrentTime()
@@ -1143,11 +1263,17 @@ index 00000000..f12b5547
 +    DWORD height = 0;
 +    if (hasVideo && SUCCEEDED(m_engine->GetNativeVideoSize(&width, &height)) && width && height) {
 +        size = FloatSize(width, height);
-+        // Apply the pixel aspect ratio of anamorphic video.
++        // GetVideoAspectRatio gives the picture aspect ratio (16:9, 4:3), not
++        // the pixel aspect ratio. Anamorphic video is stored narrower than it
++        // is shown; widen it to the picture's shape. Square-pixel video
++        // (1280x720 at 16:9) keeps its size.
 +        DWORD aspectX = 0;
 +        DWORD aspectY = 0;
-+        if (SUCCEEDED(m_engine->GetVideoAspectRatio(&aspectX, &aspectY)) && aspectX && aspectY && aspectX != aspectY)
-+            size.setWidth(size.width() * aspectX / aspectY);
++        if (SUCCEEDED(m_engine->GetVideoAspectRatio(&aspectX, &aspectY)) && aspectX && aspectY) {
++            float pictureWidth = static_cast<float>(height) * aspectX / aspectY;
++            if (std::abs(pictureWidth - size.width()) > 1)
++                size.setWidth(pictureWidth);
++        }
 +    }
 +
 +    if (hasVideo != m_hasVideo || hasAudio != m_hasAudio) {
@@ -1256,19 +1382,102 @@ index 00000000..f12b5547
 +    }
 +}
 +
++// Where playback time goes, every five seconds for the first minute of each
++// video: gaps between frame timer ticks (a busy main thread), the frame copy
++// and readback, the paints, and what the engine itself rendered and dropped.
++void MediaPlayerPrivateMediaEngine::logFrameStatistics(double now)
++{
++    auto& stats = m_statistics;
++    if (stats.shownFrames && m_engine && m_statisticsLogsLeft) {
++        --m_statisticsLogsLeft;
++        unsigned long long engineCounts[3] { };
++        COMPtr<IMFMediaEngineEx> engineEx;
++        if (SUCCEEDED(m_engine->QueryInterface(IID_PPV_ARGS(&engineEx)))) {
++            const MF_MEDIA_ENGINE_STATISTIC kinds[3] { MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED,
++                MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED, MF_MEDIA_ENGINE_STATISTIC_FRAMES_CORRUPTED };
++            for (unsigned i = 0; i < 3; ++i) {
++                PROPVARIANT value;
++                PropVariantInit(&value);
++                if (SUCCEEDED(engineEx->GetStatistics(kinds[i], &value))) {
++                    if (value.vt == VT_UI4)
++                        engineCounts[i] = value.ulVal;
++                    else if (value.vt == VT_UI8)
++                        engineCounts[i] = value.uhVal.QuadPart;
++                    else if (value.vt == VT_I4)
++                        engineCounts[i] = value.lVal;
++                }
++                PropVariantClear(&value);
++            }
++        }
++        auto average = [](double total, unsigned count) { return count ? total / count : 0.0; };
++        mediaEngineLog("frames over %.1f s: %u new, %u shown, %u ticks (max gap %.0f ms); copy avg %.1f max %.1f ms; read avg %.1f max %.1f ms; %u paints avg %.1f max %.1f ms at %.0fx%.0f; engine total rendered %llu dropped %llu corrupted %llu",
++            (now - stats.startMs) / 1000, stats.newFrames, stats.shownFrames, stats.ticks, stats.maxTickGapMs,
++            average(stats.copyMs, stats.copies), stats.maxCopyMs,
++            average(stats.readMs, stats.shownFrames), stats.maxReadMs,
++            stats.paints, average(stats.paintMs, stats.paints), stats.maxPaintMs, stats.paintWidth, stats.paintHeight,
++            engineCounts[0], engineCounts[1], engineCounts[2]);
++    }
++    double lastTick = stats.lastTickMs;
++    stats = { };
++    stats.startMs = now;
++    stats.lastTickMs = lastTick;
++}
++
 +void MediaPlayerPrivateMediaEngine::frameTimerFired()
 +{
 +    if (!m_engine)
 +        return;
 +
++    double tickStart = nowInMilliseconds();
++    auto& stats = m_statistics;
++    if (!stats.startMs)
++        stats.startMs = tickStart;
++    if (stats.lastTickMs)
++        stats.maxTickGapMs = std::max(stats.maxTickGapMs, tickStart - stats.lastTickMs);
++    stats.lastTickMs = tickStart;
++    ++stats.ticks;
++    if (tickStart - stats.startMs >= 5000)
++        logFrameStatistics(tickStart);
++
 +    // Ask on every tick, visible or not, so that the engine keeps presenting.
 +    LONGLONG presentationTime = 0;
 +    bool newFrame = m_engine->OnVideoStreamTick(&presentationTime) == S_OK;
-+    if (!m_pageIsVisible || (!newFrame && !m_needsFrame))
++    if (newFrame)
++        ++stats.newFrames;
++    if (!m_pageIsVisible) {
++        m_pendingStaging = -1;
 +        return;
++    }
 +
-+    if (!copyCurrentFrame())
++    // Frames reach the page one tick (16 ms) late: a new frame is copied into
++    // one staging texture while the frame copied on the tick before is read
++    // from the other. The GPU has finished that copy by then, so Map does not
++    // hold up the main thread waiting for it. A frame wanted at once (the
++    // first one, or after the page shows again) is read straight away, and
++    // one still waiting when playback pauses is read on the next tick.
++    int shown = -1;
++    if (newFrame || m_needsFrame) {
++        double copyStart = nowInMilliseconds();
++        int written = copyFrameToStaging();
++        if (written < 0)
++            return;
++        ++stats.copies;
++        addSample(nowInMilliseconds() - copyStart, stats.copyMs, stats.maxCopyMs);
++        if (m_needsFrame) {
++            shown = written;
++            m_pendingStaging = -1;
++        } else {
++            shown = m_pendingStaging;
++            m_pendingStaging = written;
++        }
++    } else if (m_pendingStaging >= 0)
++        shown = std::exchange(m_pendingStaging, -1);
++
++    double readStart = nowInMilliseconds();
++    if (shown < 0 || !readStagingFrame(shown))
 +        return;
++    ++stats.shownFrames;
++    addSample(nowInMilliseconds() - readStart, stats.readMs, stats.maxReadMs);
 +    m_needsFrame = false;
 +
 +    RefPtr player = m_player.get();
@@ -1281,56 +1490,82 @@ index 00000000..f12b5547
 +    player->repaint();
 +}
 +
-+bool MediaPlayerPrivateMediaEngine::copyCurrentFrame()
++bool MediaPlayerPrivateMediaEngine::ensureFrameTextures(DWORD width, DWORD height)
++{
++    if (width == m_textureWidth && height == m_textureHeight)
++        return true;
++
++    m_frameTexture = nullptr;
++    m_stagingTextures[0] = nullptr;
++    m_stagingTextures[1] = nullptr;
++    m_pendingStaging = -1;
++    m_textureWidth = 0;
++    m_textureHeight = 0;
++
++    D3D11_TEXTURE2D_DESC description { };
++    description.Width = width;
++    description.Height = height;
++    description.MipLevels = 1;
++    description.ArraySize = 1;
++    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    description.SampleDesc.Count = 1;
++    description.Usage = D3D11_USAGE_DEFAULT;
++    description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++    if (FAILED(m_device->CreateTexture2D(&description, nullptr, &m_frameTexture)))
++        return false;
++
++    description.Usage = D3D11_USAGE_STAGING;
++    description.BindFlags = 0;
++    description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++    for (auto& staging : m_stagingTextures) {
++        if (FAILED(m_device->CreateTexture2D(&description, nullptr, &staging))) {
++            m_frameTexture = nullptr;
++            m_stagingTextures[0] = nullptr;
++            m_stagingTextures[1] = nullptr;
++            return false;
++        }
++    }
++
++    m_textureWidth = width;
++    m_textureHeight = height;
++
++    // The stream switched quality or the size became known.
++    if (FloatSize(width, height) != m_naturalSize)
++        updateMetadata();
++    return true;
++}
++
++int MediaPlayerPrivateMediaEngine::copyFrameToStaging()
 +{
 +    DWORD width = 0;
 +    DWORD height = 0;
 +    if (FAILED(m_engine->GetNativeVideoSize(&width, &height)) || !width || !height)
-+        return false;
-+
-+    if (width != m_textureWidth || height != m_textureHeight) {
-+        m_frameTexture = nullptr;
-+        m_stagingTexture = nullptr;
-+
-+        D3D11_TEXTURE2D_DESC description { };
-+        description.Width = width;
-+        description.Height = height;
-+        description.MipLevels = 1;
-+        description.ArraySize = 1;
-+        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-+        description.SampleDesc.Count = 1;
-+        description.Usage = D3D11_USAGE_DEFAULT;
-+        description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-+        if (FAILED(m_device->CreateTexture2D(&description, nullptr, &m_frameTexture)))
-+            return false;
-+
-+        description.Usage = D3D11_USAGE_STAGING;
-+        description.BindFlags = 0;
-+        description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-+        if (FAILED(m_device->CreateTexture2D(&description, nullptr, &m_stagingTexture))) {
-+            m_frameTexture = nullptr;
-+            return false;
-+        }
-+
-+        m_textureWidth = width;
-+        m_textureHeight = height;
-+
-+        // The stream switched quality or the size became known.
-+        if (FloatSize(width, height) != m_naturalSize)
-+            updateMetadata();
-+    }
++        return -1;
++    if (!ensureFrameTextures(width, height))
++        return -1;
 +
 +    MFVideoNormalizedRect source { 0, 0, 1, 1 };
 +    RECT destination { 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
 +    MFARGB border { 0, 0, 0, 255 };
-+    HRESULT hr = m_engine->TransferVideoFrame(m_frameTexture.get(), &source, &destination, &border);
-+    if (FAILED(hr))
++    if (FAILED(m_engine->TransferVideoFrame(m_frameTexture.get(), &source, &destination, &border)))
++        return -1;
++
++    // Never the texture still waiting to be read.
++    int index = m_pendingStaging >= 0 ? (m_pendingStaging ^ 1) : 0;
++    m_context->CopyResource(m_stagingTextures[index].get(), m_frameTexture.get());
++    return index;
++}
++
++bool MediaPlayerPrivateMediaEngine::readStagingFrame(int index)
++{
++    DWORD width = m_textureWidth;
++    DWORD height = m_textureHeight;
++    ID3D11Texture2D* staging = m_stagingTextures[index].get();
++    if (!staging || !width || !height)
 +        return false;
 +
-+    m_context->CopyResource(m_stagingTexture.get(), m_frameTexture.get());
-+
 +    D3D11_MAPPED_SUBRESOURCE mapped;
-+    if (FAILED(m_context->Map(m_stagingTexture.get(), 0, D3D11_MAP_READ, 0, &mapped)))
++    if (FAILED(m_context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)))
 +        return false;
 +
 +    size_t rowBytes = static_cast<size_t>(width) * 4;
@@ -1342,7 +1577,7 @@ index 00000000..f12b5547
 +        destinationRow += rowBytes;
 +        sourceRow += mapped.RowPitch;
 +    }
-+    m_context->Unmap(m_stagingTexture.get(), 0);
++    m_context->Unmap(staging, 0);
 +
 +    auto info = SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
 +    auto image = SkImages::RasterFromData(info, WTF::move(pixels), rowBytes);
@@ -1385,10 +1620,10 @@ index 00000000..f12b5547
 +#endif // ENABLE(VIDEO) && USE(MEDIA_FOUNDATION) && USE(SKIA)
 diff --git a/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.h b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.h
 new file mode 100644
-index 00000000..9594e2c9
+index 00000000..4e994615
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/win/MediaPlayerPrivateMediaEngine.h
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,225 @@
 +/*
 + * Copyright (C) 2026 Orion for Windows contributors.
 + *
@@ -1545,7 +1780,10 @@ index 00000000..9594e2c9
 +    void updateMetadata();
 +    void setNetworkState(MediaPlayer::NetworkState);
 +    void frameTimerFired();
-+    bool copyCurrentFrame();
++    bool ensureFrameTextures(DWORD width, DWORD height);
++    int copyFrameToStaging();
++    bool readStagingFrame(int index);
++    void logFrameStatistics(double now);
 +
 +    ThreadSafeWeakPtr<MediaPlayer> m_player;
 +    COMPtr<ID3D11Device> m_device;
@@ -1561,7 +1799,32 @@ index 00000000..9594e2c9
 +    RefPtr<MediaSourcePrivateMediaEngine> m_mediaSourcePrivate;
 +#endif
 +    COMPtr<ID3D11Texture2D> m_frameTexture;
-+    COMPtr<ID3D11Texture2D> m_stagingTexture;
++    // Used in turn: each tick reads the one copied on the tick before
++    // (see frameTimerFired). m_pendingStaging: copied but not read yet.
++    COMPtr<ID3D11Texture2D> m_stagingTextures[2];
++    int m_pendingStaging { -1 };
++
++    // Playback measurements, logged every five seconds (logFrameStatistics).
++    struct FrameStatistics {
++        double startMs { 0 };
++        double lastTickMs { 0 };
++        unsigned ticks { 0 };
++        unsigned newFrames { 0 };
++        unsigned copies { 0 };
++        unsigned shownFrames { 0 };
++        unsigned paints { 0 };
++        double maxTickGapMs { 0 };
++        double copyMs { 0 };
++        double maxCopyMs { 0 };
++        double readMs { 0 };
++        double maxReadMs { 0 };
++        double paintMs { 0 };
++        double maxPaintMs { 0 };
++        float paintWidth { 0 };
++        float paintHeight { 0 };
++    };
++    FrameStatistics m_statistics;
++    unsigned m_statisticsLogsLeft { 12 };
 +    DWORD m_textureWidth { 0 };
 +    DWORD m_textureHeight { 0 };
 +    RefPtr<NativeImage> m_currentFrame;

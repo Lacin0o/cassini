@@ -102,9 +102,9 @@ std::filesystem::path getProfileDataPath(int64_t profileId, EngineId engineId)
 }
 
 int64_t bridgeCreateDownload(int64_t profileId, const std::string& name,
-    const std::string& path, const std::string& originUri, int64_t totalSize)
+    const std::string& path, const std::string& originUri, int64_t totalSize, bool isPrivate)
 {
-    return g_host.bridgeCreateDownload(profileId, name, path, originUri, totalSize);
+    return g_host.bridgeCreateDownload(profileId, name, path, originUri, totalSize, isPrivate);
 }
 
 void bridgeUpdateDownloadProgress(int64_t downloadId, int64_t currentSize, int64_t totalSize)

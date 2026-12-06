@@ -19,6 +19,7 @@ namespace Orion
             ExtendsContentIntoTitleBar = true;
             SetTitleBar(LibraryContent.TitleBarElement);
             Utils.SetOrionWindowIcon(this);
+            MaximizedClientAreaFix.Attach(this);
         }
 
         internal static void CloseIfOpen()

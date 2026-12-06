@@ -33,12 +33,19 @@ namespace Orion
 
             int groupCount = 0;
             int tabCount = 0;
+            int privateTabCount = 0;  // never restored
             foreach (MainWindow window in MainWindow.AllWindows)
             {
                 foreach (TabGroupViewModel vm in window.MainWindowContent.ViewModel.TabGroups)
                 {
+                    int tabs = vm.Model.FlattenedTabs.Count();
+                    if (window.IsPrivate)
+                    {
+                        privateTabCount += tabs;
+                        continue;
+                    }
                     groupCount++;
-                    tabCount += vm.Model.FlattenedTabs.Count();
+                    tabCount += tabs;
                 }
             }
 
@@ -53,6 +60,13 @@ namespace Orion
             string body = restoresOnReopen
                 ? $"You have {groupCount} open {groupsWord} containing {tabCount} {tabsWord} that will be restored when Cassini reopens."
                 : $"You have {groupCount} open {groupsWord} containing {tabCount} {tabsWord} that will be closed.";
+            if (privateTabCount > 0)
+            {
+                string privateNote = privateTabCount == 1
+                    ? "1 tab in a private window will be closed for good."
+                    : $"{privateTabCount} tabs in private windows will be closed for good.";
+                body = groupCount > 0 ? $"{body}\n\n{privateNote}" : privateNote;
+            }
             if (quitAllProfiles)
                 body += "\n\nWindows of all profiles will be closed.";
 

@@ -34,6 +34,7 @@ namespace Orion
             SetTitleBar(PopupContent.TitleBarElementRef);
             Utils.SetOrionWindowIcon(this, isPrivate);
             AltMenuBeepSuppressor.Attach(this);
+            MaximizedClientAreaFix.Attach(this);
 
             if (width > 0 && height > 0)
             {

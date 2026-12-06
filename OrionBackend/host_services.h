@@ -14,7 +14,8 @@
 // end) only grow struct_size; breaking changes bump kOrionEngineAbiVersion.
 // 5: BrowserEngine gained private views (createBrowserView's isPrivate,
 //    endPrivateSession); the vtable is part of the plugin ABI too.
-inline constexpr uint32_t kOrionEngineAbiVersion = 5;
+// 6: bridgeCreateDownload takes isPrivate.
+inline constexpr uint32_t kOrionEngineAbiVersion = 6;
 
 // Function table the facade (OrionBackend.dll) hands to an engine plugin via
 // OrionCreateEngine. The plugin's host_shim.cpp forwards the facade-provided
@@ -31,7 +32,7 @@ struct HostServices {
 
     // Download bridge (download_bridge.h).
     int64_t (*bridgeCreateDownload)(int64_t profileId, const std::string& name,
-        const std::string& path, const std::string& originUri, int64_t totalSize);
+        const std::string& path, const std::string& originUri, int64_t totalSize, bool isPrivate);
     void (*bridgeUpdateDownloadProgress)(int64_t downloadId, int64_t currentSize, int64_t totalSize);
     void (*bridgeFinishDownload)(int64_t downloadId, int64_t finalSize);
     void (*bridgeFailDownload)(int64_t downloadId);
